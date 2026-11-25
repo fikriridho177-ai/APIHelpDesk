@@ -50,6 +50,44 @@ public sealed class MqttBridgeService(
 
     public bool IsConnected => _client?.IsConnected == true;
 
+    /// <summary>
+    /// Jalur ingest untuk webhook EMQX. Dipakai ketika bridge MQTT tidak
+    /// berjalan, sehingga payload dari webhook memakai penulisan database
+    /// dan aturan status yang sama dengan bridge.
+    /// </summary>
+    public async Task<bool> IngestExternalMessageAsync(
+        string topic,
+        string payload,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(topic) || string.IsNullOrWhiteSpace(payload))
+            return false;
+
+        var deviceId = ExtractDeviceId(topic);
+        if (deviceId is null)
+            return false;
+
+        var isTelemetry = topic.EndsWith("/telemetry", StringComparison.OrdinalIgnoreCase);
+        var isStatus = topic.EndsWith("/status", StringComparison.OrdinalIgnoreCase);
+        if (!isTelemetry && !isStatus)
+            return false;
+
+        await _dbGate.WaitAsync(cancellationToken);
+        try
+        {
+            if (isTelemetry)
+                await ApplyTelemetryAsync(deviceId, payload);
+            else
+                await ApplyStatusAsync(deviceId, payload);
+
+            return true;
+        }
+        finally
+        {
+            _dbGate.Release();
+        }
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!_options.Enabled)
@@ -282,14 +320,16 @@ public sealed class MqttBridgeService(
         if (device is null) { LogUnknown(deviceId); return; }
 
         var now = DateTimeOffset.UtcNow;
-        var firmware = ReadString(json.RootElement, "fw_version", "firmware", "firmware_version");
+        // Firmware 1.2.1 memakai kode pendek; kunci lama tetap dibaca agar
+        // baris buffer yang dibuat firmware sebelumnya tidak hilang.
+        var firmware = ReadString(json.RootElement, "fw", "fw_version", "firmware", "firmware_version");
         device.Status = IotDeviceStatus.Online;
         device.LastSeenAt = now;
         device.UpdatedAt = now;
         device.LastFirmwareVersion = firmware ?? device.LastFirmwareVersion;
-        device.LastUptimeSeconds = ReadLong(json.RootElement, "uptime_sec", "uptimeSeconds", "uptime") ?? device.LastUptimeSeconds;
-        device.LastRssi = ReadInt(json.RootElement, "rssi") ?? device.LastRssi;
-        device.LastBatteryVolt = ReadDouble(json.RootElement, "battery_volt", "batteryVolt") ?? device.LastBatteryVolt;
+        device.LastUptimeSeconds = ReadLong(json.RootElement, "up", "uptime_sec", "uptimeSeconds", "uptime") ?? device.LastUptimeSeconds;
+        device.LastRssi = ReadInt(json.RootElement, "rs", "rssi") ?? device.LastRssi;
+        device.LastBatteryVolt = ReadDouble(json.RootElement, "bv", "battery_volt", "batteryVolt") ?? device.LastBatteryVolt;
 
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload))).ToLowerInvariant();
         db.IotDeviceReports.Add(new IotDeviceReport

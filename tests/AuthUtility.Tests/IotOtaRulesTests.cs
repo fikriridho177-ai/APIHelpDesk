@@ -63,9 +63,10 @@ public class IotOtaRulesTests
     }
 
     [Fact]
-    public void SupportsOnlyEsp8266AsTheFirstOtaTarget()
+    public void SupportsEsp8266AndEsp32AsOtaTargets()
     {
         Assert.True(IotOtaRules.IsSupportedTargetMcu("ESP8266"));
+        Assert.True(IotOtaRules.IsSupportedTargetMcu("esp32"));
         Assert.False(IotOtaRules.IsSupportedTargetMcu("ATMEGA2560"));
         Assert.False(IotOtaRules.IsSupportedTargetMcu(""));
     }

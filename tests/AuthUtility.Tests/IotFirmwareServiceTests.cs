@@ -50,6 +50,44 @@ public sealed class IotFirmwareServiceTests
     }
 
     [Fact]
+    public async Task Stores_esp32_package_for_awlcr_firmware()
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            await using var db = CreateDb();
+            var service = new IotFirmwareService(db, new IotFirmwareOptions
+            {
+                StoragePath = root,
+                MaxBytes = 1024
+            });
+            var bytes = Encoding.UTF8.GetBytes("esp32-firmware");
+            await using var stream = new MemoryStream(bytes);
+            var file = new FormFile(stream, 0, bytes.Length, "file", "AWLCR_ESP32_EnvMonitor.ino.bin")
+            {
+                Headers = new HeaderDictionary(),
+                ContentType = "application/octet-stream"
+            };
+
+            var package = await service.StoreAsync(file, new IotFirmwareUploadMetadata
+            {
+                PackageName = "AWLCR EnvMonitor",
+                Version = "1.1.2",
+                TargetMcu = "ESP32",
+                CompatibleBoardProfiles = new[] { "esp32-devkit-v1" }
+            });
+
+            Assert.Equal("ESP32", package.TargetMcu);
+            Assert.Contains("esp32-devkit-v1", package.CompatibleBoardProfilesJson, StringComparison.Ordinal);
+            Assert.True(File.Exists(Path.Combine(root, package.StoragePath)));
+        }
+        finally
+        {
+            DeleteTempDirectory(root);
+        }
+    }
+
+    [Fact]
     public async Task Rejects_oversized_non_bin_and_non_esp8266_packages()
     {
         var root = CreateTempDirectory();

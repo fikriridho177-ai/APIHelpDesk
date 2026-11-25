@@ -150,7 +150,7 @@ public sealed class IotFirmwareService
         if (string.IsNullOrWhiteSpace(metadata.PackageName) || string.IsNullOrWhiteSpace(metadata.Version))
             throw new IotFirmwareValidationException("Nama package dan versi firmware wajib diisi.");
         if (!IotOtaRules.IsSupportedTargetMcu(metadata.TargetMcu))
-            throw new IotFirmwareValidationException("Target MCU yang didukung pada tahap ini hanya ESP8266.");
+            throw new IotFirmwareValidationException("Target MCU yang didukung pada tahap ini hanya ESP8266 dan ESP32.");
         if (!Normalize(metadata.CompatibleBoardProfiles).Any())
             throw new IotFirmwareValidationException("Minimal satu board profile kompatibel wajib diisi.");
     }

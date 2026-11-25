@@ -78,7 +78,8 @@ public static class IotOtaRules
     }
 
     public static bool IsSupportedTargetMcu(string? targetMcu) =>
-        string.Equals(targetMcu?.Trim(), "ESP8266", StringComparison.OrdinalIgnoreCase);
+        string.Equals(targetMcu?.Trim(), "ESP8266", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(targetMcu?.Trim(), "ESP32", StringComparison.OrdinalIgnoreCase);
 
     public static bool IsTimedOut(DateTimeOffset lastActivity, DateTimeOffset now, TimeSpan timeout) =>
         timeout > TimeSpan.Zero && now >= lastActivity && now - lastActivity > timeout;

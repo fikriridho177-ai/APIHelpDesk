@@ -71,7 +71,7 @@ public sealed class IotManagementControllerTests
 
         var created = Assert.IsType<CreatedAtActionResult>(result);
         var response = Assert.IsType<IotDeviceProvisionResponse>(created.Value);
-        Assert.Equal("DATALOGGER", response.Device.DeviceType);
+        Assert.Equal("AWLCR_ESP32", response.Device.DeviceType);
         Assert.Equal("ESP32", response.Device.Platform);
         Assert.Equal("esp32-devkit-v1", response.Device.BoardType);
     }
@@ -155,6 +155,50 @@ public sealed class IotManagementControllerTests
         var job = await db.IotOtaJobs.SingleAsync();
         Assert.Equal(IotOtaStatus.Queued, job.Status);
         Assert.Equal(compatible.Id, job.DeviceAgentId);
+    }
+
+    [Fact]
+    public async Task Ota_assignment_accepts_esp32_package_for_awlcr_board()
+    {
+        await using var db = CreateDb();
+        var controller = CreateManagementController(db, allow: true);
+        var device = new IotDeviceAgent
+        {
+            Id = Guid.NewGuid(),
+            DeviceId = "AWLCR-002",
+            Name = "AWLCR-002",
+            DeviceType = "AWLCR_ESP32",
+            Platform = "ESP32",
+            BoardType = "esp32-devkit-v1",
+            IsActive = true
+        };
+        var firmware = new IotFirmwarePackage
+        {
+            Id = Guid.NewGuid(),
+            PackageName = "AWLCR EnvMonitor",
+            Version = "1.1.2",
+            TargetMcu = "ESP32",
+            CompatibleBoardProfilesJson = "[\"esp32-devkit-v1\"]",
+            CompatibleHardwareRevisionsJson = "[]",
+            FileName = "AWLCR_ESP32_EnvMonitor.ino.bin",
+            StoragePath = "AWLCR_ESP32_EnvMonitor.ino.bin",
+            SizeBytes = 1186112,
+            Sha256 = "hash"
+        };
+        db.IotDeviceAgents.Add(device);
+        db.IotFirmwarePackages.Add(firmware);
+        await db.SaveChangesAsync();
+
+        var accepted = await controller.CreateOta(new IotOtaCreateRequest
+        {
+            FirmwareId = firmware.Id,
+            DeviceIds = new[] { device.DeviceId }
+        });
+
+        Assert.IsType<OkObjectResult>(accepted);
+        var job = await db.IotOtaJobs.SingleAsync();
+        Assert.Equal(IotOtaStatus.Queued, job.Status);
+        Assert.Equal(device.Id, job.DeviceAgentId);
     }
 
     [Fact]
@@ -387,6 +431,7 @@ public sealed class IotManagementControllerTests
             new FakeMqttPublisher(),
             new IotDiscoveryRegistry(TimeProvider.System),
             new ConfigurationBuilder().Build(),
+            Options.Create(new IotMqttOptions()),
             NullLogger<IotManagementController>.Instance);
         controller.ControllerContext = new ControllerContext
         {

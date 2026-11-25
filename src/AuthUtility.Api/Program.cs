@@ -84,6 +84,9 @@ builder.Services.AddHostedService<AuthUtility.Api.Wad.WadPhotoCleanupService>();
 builder.Services.AddScoped<IIotDeviceCredentialService, IotDeviceCredentialService>();
 builder.Services.Configure<IotDeviceOptions>(builder.Configuration.GetSection("IoT"));
 builder.Services.Configure<IotFirmwareOptions>(builder.Configuration.GetSection("IoT:Firmware"));
+builder.Services.Configure<AuthUtility.Api.IoT.PayloadInspectorOptions>(
+    builder.Configuration.GetSection("PayloadInspector"));
+builder.Services.AddSingleton<AuthUtility.Api.IoT.PayloadInspectorBroadcaster>();
 builder.Services.AddScoped<IotFirmwareService>();
 
 // Hybrid MQTT: topik rsup/wad/devices/{device_id}/... untuk status, telemetry,
@@ -100,6 +103,14 @@ builder.Services.AddSingleton<MqttBridgeService>();
 builder.Services.AddSingleton<IIotMqttPublisher>(sp => sp.GetRequiredService<MqttBridgeService>());
 builder.Services.AddHostedService(sp => sp.GetRequiredService<MqttBridgeService>());
 
+// Webhook EMQX: alternatif jalur penyimpanan ketika bridge MQTT tidak aktif.
+// Secret wajib diisi; endpoint menolak semua request bila kosong.
+builder.Services.Configure<IotWebhookOptions>(options =>
+{
+    var section = builder.Configuration.GetSection("IoT:Webhook");
+    options.Secret = builder.Configuration["IOT_WEBHOOK_SECRET"] ?? section["Secret"] ?? "";
+});
+
 // Beacon discovery dari ESP32 yang belum punya credential API. Registry
 // disimpan di memori dan dibatasi TTL agar endpoint anonim tidak menulis DB.
 builder.Services.AddSingleton(TimeProvider.System);
@@ -111,7 +122,14 @@ builder.Services.Configure<IotDeviceStatusSweepOptions>(
     builder.Configuration.GetSection("IoT:StatusSweep"));
 builder.Services.AddHostedService<IotDeviceStatusSweepService>();
 
-// QC module helpers (Api/Qc). Number generator, status engine, approval flow config.
+// Riwayat mqtt-telemetry hanya untuk inspeksi 24 jam terakhir. Baris yang lebih
+// lama dihapus dari PostgreSQL; pengiriman ke MyKTTATest tidak terpengaruh.
+builder.Services.Configure<IotTelemetryRetentionOptions>(
+    builder.Configuration.GetSection("IoT:TelemetryRetention"));
+builder.Services.AddHostedService<IotTelemetryRetentionService>();
+
+// QC module helpers (Api/Qc). Number generator (seq atomik PostgreSQL), status engine, approval flow config.
+builder.Services.AddScoped<IQcNumberSeqStore, NpgsqlQcNumberSeqStore>();
 builder.Services.AddScoped<QcNumberGenerator>();
 builder.Services.AddScoped<QcStatusEngine>();
 builder.Services.AddScoped<QcApprovalFlow>();
@@ -319,6 +337,7 @@ app.UseStaticFiles(new StaticFileOptions
 app.MapControllers();
 app.MapHub<ChatHub>("/hubs/chat");
 app.MapHub<AuthUtility.Api.Presence.PresenceHub>("/hubs/presence");
+app.MapHub<AuthUtility.Api.IoT.PayloadInspectorHub>("/hubs/payload-inspector");
 
 app.MapGet("/", () => Results.Redirect("/swagger"));
 

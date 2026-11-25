@@ -245,6 +245,56 @@ public sealed class IotManagementController(
         return Ok(reports);
     }
 
+    // Riwayat MQTT produksi (read-only) untuk tab Payload Inspector mode "Terkirim".
+    // Hanya membaca laporan Kind = mqtt-telemetry, tidak menulis apa pun.
+    [HttpGet("devices/{deviceId}/telemetry-history")]
+    public async Task<IActionResult> GetTelemetryHistory(
+        string deviceId,
+        [FromQuery] DateTimeOffset? from,
+        [FromQuery] DateTimeOffset? to,
+        [FromQuery] int take = 200)
+    {
+        if (!await HasAccess(MenuPermission.Read))
+            return Forbid();
+        var device = await FindDevice(deviceId);
+        if (device is null)
+            return NotFound(new { message = "Perangkat tidak ditemukan." });
+
+        var until = to ?? DateTimeOffset.UtcNow;
+        var since = from ?? until.AddHours(-1);
+        if (since > until)
+            (since, until) = (until, since);
+
+        take = Math.Clamp(take, 1, 500);
+        var reports = await db.IotDeviceReports
+            .AsNoTracking()
+            .Where(x => x.DeviceAgentId == device.Id
+                && x.Kind == "mqtt-telemetry"
+                && x.ReceivedAt >= since
+                && x.ReceivedAt <= until)
+            .OrderByDescending(x => x.ReceivedAt)
+            .Take(take)
+            .Select(x => new
+            {
+                x.Id,
+                x.DeviceTimestamp,
+                x.ReceivedAt,
+                x.FirmwareVersion,
+                x.PayloadJson,
+                x.PayloadHash
+            })
+            .ToListAsync(HttpContext.RequestAborted);
+
+        return Ok(new
+        {
+            deviceId,
+            from = since,
+            to = until,
+            count = reports.Count,
+            items = reports
+        });
+    }
+
     [HttpGet("devices/{deviceId}/configuration")]
     public async Task<IActionResult> GetConfiguration(string deviceId)
     {
@@ -507,7 +557,7 @@ public sealed class IotManagementController(
         var capabilities = ParseJsonElementOrNull(device.CapabilitiesJson);
         var uptimeSeconds = device.LastUptimeSeconds is { } reportedUptime
             ? (double?)reportedUptime
-            : ReadNumberFrom(telemetryPayload, "uptime_sec", "uptimeSeconds", "uptime");
+            : ReadNumberFrom(telemetryPayload, "up", "uptime_sec", "uptimeSeconds", "uptime");
         var resetReason = ReadTextFrom(telemetryPayload, "reset_reason", "resetReason")
             ?? ReadNestedText(capabilities, "connection", "resetReason");
 
@@ -891,7 +941,7 @@ public sealed class IotManagementController(
     {
         return boardType?.Trim().ToLowerInvariant() switch
         {
-            "esp32-devkit-v1" => ("DATALOGGER", "ESP32"),
+            "esp32-devkit-v1" => ("AWLCR_ESP32", "ESP32"),
             "mega2560-esp8266" => ("MEGA_ESP8266", "ESP8266"),
             "esp8266-node" => ("ESP8266", "ESP8266"),
             _ => null
