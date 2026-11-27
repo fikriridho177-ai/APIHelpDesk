@@ -23,7 +23,9 @@ public class QcInspectionsController(
     AppDbContext db,
     QcStatusEngine engine,
     QcNumberGenerator numbers,
-    QcApprovalFlow flow
+    QcApprovalFlow flow,
+    PersilReader? persilReader = null,
+    ILogger<QcInspectionsController>? logger = null
 ) : ControllerBase
 {
     private const int MaxListSize = 500;
@@ -32,8 +34,8 @@ public class QcInspectionsController(
 
     // QC master data uses the same access as creating inspections, without Sensus permissions.
     [HttpGet("masters/persil")]
-    public async Task<IActionResult> GetPersils(string commodity,
-        [FromServices] PersilReader reader, [FromServices] ILogger<QcInspectionsController> logger)
+    public async Task<IActionResult> GetPersils(string company, string commodity,
+        [FromServices] PersilReader reader, [FromServices] ILogger<QcInspectionsController> logger, bool cached = false)
     {
         var access = await QcAccess.LoadAsync(db, CurrentUserId);
         if (access == null) return Forbid();
@@ -41,15 +43,27 @@ public class QcInspectionsController(
             return NoAccess("membuat inspeksi QC.");
 
         PersilReader.Source source;
-        try { source = PersilReader.QcSource(commodity); }
-        catch (ArgumentException) { return BadRequest(new { message = "Komoditas QC harus NANAS atau KELAPA." }); }
+        try { source = PersilReader.QcSource(company, commodity); }
+        catch (ArgumentException error) { return BadRequest(new { message = error.Message }); }
+
+        if (cached)
+        {
+            var items = await db.QcPersils.AsNoTracking().Where(p => p.Active && p.Sumber == source.Key)
+                .OrderBy(p => p.PersilKode).ThenBy(p => p.PersilId).Take(PersilReader.MaxRows + 1)
+                .Select(p => new PersilReader.QcPersil(p.PersilId, p.PersilKode, p.WilayahKode, p.KodeAfdeling, null))
+                .ToListAsync();
+            var truncated = items.Count > PersilReader.MaxRows;
+            if (truncated) items.RemoveAt(items.Count - 1);
+            return Ok(new { sumber = source.Key, view = $"{source.Database}.{source.Table} (cache QC)",
+                total = items.Count, terpotong = truncated, rows = items });
+        }
 
         try
         {
             var rows = await reader.ListQcAsync(source);
             var terpotong = rows.Count > PersilReader.MaxRows;
             if (terpotong) rows.RemoveAt(rows.Count - 1);
-            return Ok(new { sumber = source.Key, total = rows.Count, terpotong,
+            return Ok(new { sumber = source.Key, view = $"{source.Database}.{source.Table}", total = rows.Count, terpotong,
                 rows = rows.OrderBy(x => x.PersilKode).ThenBy(x => x.Subpersil).ToList() });
         }
         catch (System.Data.Common.DbException error)
@@ -212,6 +226,16 @@ public class QcInspectionsController(
                 .Where(s => s.InspectionId == id).OrderBy(s => s.RowNo).ToListAsync(ct);
             data = QcPanenNenasDetail.WithSamples(x.DataJson, sampel);
         }
+        else if (QcKebersihanController.IsMonthly(x))
+        {
+            var rows = await QcKebersihanController.ReadRowsAsync(db, id, ct);
+            var rekap = await QcKebersihanController.ReadInspectionRecapAsync(db, id, ct);
+            data = JsonSerializer.SerializeToDocument(new { rows, rekap }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        }
+        else if (QcTypedGrid.IsTyped(x.Form?.Code))
+        {
+            data = await QcTypedGrid.ReadAsync(x.Form?.Code, db, id, x.DataJson, ct);
+        }
         else
         {
             data = ParseData(x.DataJson);
@@ -263,6 +287,14 @@ public class QcInspectionsController(
             .FirstOrDefaultAsync(ct);
         if (form == null)
             return BadRequest(new { message = "Form QC tidak ditemukan atau tidak aktif." });
+        if (form.CompanyId != null && form.CompanyId != body.CompanyId)
+            return BadRequest(new { message = "Company tidak sesuai dengan master form QC." });
+        if (form.Code == QcPanenKelapaDetail.RstmFormCode && !string.Equals(body.PersilSumber, "RSTM_KELAPA", StringComparison.OrdinalIgnoreCase))
+            return BadRequest(new { message = "Varian RSTM memerlukan persil kelapa RSTM." });
+        if (form.Code == QcPanenKelapaDetail.FormCode && string.Equals(body.PersilSumber, "RSTM_KELAPA", StringComparison.OrdinalIgnoreCase))
+            return BadRequest(new { message = "Gunakan form Panen Kelapa (RSTM) untuk persil RSTM." });
+        if (form.Code == QcKebersihanController.FormCode)
+            return BadRequest(new { message = "Gunakan menu Kebersihan Bulanan untuk membuka periode." });
 
         var date = body.InspectionDate ?? DateOnly.FromDateTime(DateTime.UtcNow.AddHours(7));
         if (body.PeriodMonth is < 1 or > 12)
@@ -273,6 +305,11 @@ public class QcInspectionsController(
 
         // Panen Nenas: samples pindah ke tabel typed; DataJson hanya ekstra header.
         List<QcInspSampelPanenNenas>? panenNenasRows = null;
+        if (!QcTypedGrid.TryPrepare(form.Code, body.Data?.RootElement, out var grid, out var gridError))
+            return BadRequest(new { message = gridError });
+        if (form.Code == "QC-PENGIRIMAN-NNS" && body.Data != null &&
+            await ValidateShipmentAsync(body.Data.RootElement, body.PersilSumber) is { } shipmentError)
+            return shipmentError;
         var dataJson = body.Data?.RootElement.GetRawText();
         if (form.Code == QcPanenNenasDetail.FormCode)
         {
@@ -281,6 +318,7 @@ public class QcInspectionsController(
             panenNenasRows = rows;
             dataJson = QcPanenNenasDetail.StripSamples(dataJson);
         }
+        if (grid != null) dataJson = grid.Header;
 
         var inspection = new QcInspection
         {
@@ -312,6 +350,7 @@ public class QcInspectionsController(
 
         db.QcInspections.Add(inspection);
         await db.SaveChangesAsync(ct);
+        if (grid != null) await grid.Write(db, inspection.Id, ct);
 
         if (panenNenasRows != null)
         {
@@ -352,6 +391,17 @@ public class QcInspectionsController(
             return BadRequest(new { message = "Inspeksi tidak dapat diubah pada status ini." });
         if (!access.IsOwner(x) && !access.IsSuperAdmin)
             return NoAccess("mengubah inspeksi ini.");
+        if (QcKebersihanController.IsMonthly(x))
+            return BadRequest(new { message = "Ubah pengukuran melalui grid Kebersihan Bulanan." });
+        if (x.Form?.CompanyId is int formCompanyId && (body.CompanyId ?? x.CompanyId) != formCompanyId)
+            return BadRequest(new { message = "Company tidak sesuai dengan master form QC." });
+        if (body.PersilSumber != null && !string.Equals(body.PersilSumber, x.PersilSumber, StringComparison.OrdinalIgnoreCase))
+        {
+            var fromRstm = string.Equals(body.PersilSumber, "RSTM_KELAPA", StringComparison.OrdinalIgnoreCase);
+            if (x.Form?.Code == QcPanenKelapaDetail.RstmFormCode && !fromRstm ||
+                x.Form?.Code == QcPanenKelapaDetail.FormCode && fromRstm)
+                return BadRequest(new { message = "Sumber persil tidak sesuai dengan varian form Panen Kelapa." });
+        }
 
         if (body.PeriodMonth is < 1 or > 12)
             return BadRequest(new { message = "PeriodMonth harus 1-12." });
@@ -365,6 +415,12 @@ public class QcInspectionsController(
 
         // Panen Nenas: validasi dulu sebelum mutasi; samples menggantikan baris typed lama.
         List<QcInspSampelPanenNenas>? panenNenasRows = null;
+        QcTypedGrid.Change? grid = null;
+        if (body.Data != null && !QcTypedGrid.TryPrepare(x.Form?.Code, body.Data.RootElement, out grid, out var gridError))
+            return BadRequest(new { message = gridError });
+        if (x.Form?.Code == "QC-PENGIRIMAN-NNS" && body.Data != null &&
+            await ValidateShipmentAsync(body.Data.RootElement, body.PersilSumber ?? x.PersilSumber) is { } shipmentError)
+            return shipmentError;
         if (x.Form?.Code == QcPanenNenasDetail.FormCode && body.Data != null)
         {
             if (!QcPanenNenasDetail.TryParse(body.Data?.RootElement, out var rows, out var detailError))
@@ -392,14 +448,23 @@ public class QcInspectionsController(
         else if (body.InspectorName != null) x.InspectorNameSnapshot = Trim(body.InspectorName);
         if (body.NoIcarLama != null) x.NoIcarLama = Trim(body.NoIcarLama);
         if (body.Data != null)
-            x.DataJson = panenNenasRows != null
+            x.DataJson = grid?.Header ?? (panenNenasRows != null
                 ? QcPanenNenasDetail.StripSamples(body.Data.RootElement.GetRawText())
-                : body.Data.RootElement.GetRawText();
+                : body.Data.RootElement.GetRawText());
 
         x.UpdatedBy = access.User.UserId;
         x.UpdatedAt = DateTime.UtcNow;
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        if (QcTypedGrid.IsTyped(x.Form?.Code))
+        {
+            var currentStatus = await db.Database.SqlQuery<string>($"""
+                SELECT "Status" AS "Value" FROM "TrnQcInspection" WHERE "Id" = {id} FOR UPDATE
+                """).SingleAsync(ct);
+            if (!engine.CanEdit(currentStatus) || currentStatus != x.Status)
+                return Conflict(new { message = "Status inspeksi telah berubah. Muat ulang sebelum mengubah data." });
+        }
+        if (grid != null) await grid.Write(db, id, ct);
         if (panenNenasRows != null)
         {
             var oldRows = await db.QcPanenNenasSamples.Where(s => s.InspectionId == x.Id).ToListAsync(ct);
@@ -443,6 +508,8 @@ public class QcInspectionsController(
             return NoAccess("men-submit inspeksi ini.");
         if (!engine.CanSubmit(x.Status))
             return BadRequest(new { message = "Hanya inspeksi DRAFT yang bisa di-submit." });
+        if (QcKebersihanController.IsMonthly(x) && !await QcKebersihanController.CanSubmitRowsAsync(db, id, ct))
+            return BadRequest(new { message = "Lengkapi pengukuran seluruh persil sebelum mengirim inspeksi." });
 
         var steps = await flow.GetStepsAsync(x.FormId, ct);
         var first = steps[0];
@@ -515,6 +582,8 @@ public class QcInspectionsController(
             return NoAccess("men-submit ulang inspeksi ini.");
         if (!engine.CanResubmit(x.Status))
             return BadRequest(new { message = "Hanya inspeksi REVISION yang bisa di-submit ulang." });
+        if (QcKebersihanController.IsMonthly(x) && !await QcKebersihanController.CanSubmitRowsAsync(db, id, ct))
+            return BadRequest(new { message = "Lengkapi pengukuran seluruh persil sebelum mengirim ulang inspeksi." });
 
         var steps = await flow.GetStepsAsync(x.FormId, ct);
         var first = steps[0];
@@ -867,6 +936,36 @@ public class QcInspectionsController(
         string.IsNullOrWhiteSpace(json) ? null : JsonDocument.Parse(json);
 
     private static string? Trim(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private async Task<IActionResult?> ValidateShipmentAsync(JsonElement data, string? source)
+    {
+        if (PersilReader.Find(source) is not { Komoditas: "NANAS", ConnectionName: not null } catalog)
+            return BadRequest(new { message = "Pilih sumber persil nanas sesuai company." });
+        foreach (var field in new[] { "noIb", "operator", "jamBerangkat", "jamTiba" })
+        {
+            if (!data.TryGetProperty(field, out var value) || value.ValueKind != JsonValueKind.String ||
+                string.IsNullOrWhiteSpace(value.GetString()) || value.GetString()!.Length > 100 ||
+                (field.StartsWith("jam", StringComparison.Ordinal) && !TimeOnly.TryParseExact(value.GetString(), "HH:mm", out _)))
+                return BadRequest(new { message = "Isi No. IB, operator, jam berangkat, dan jam tiba yang valid." });
+        }
+        var codes = data.GetProperty("samples").EnumerateArray()
+            .Select(row => row.GetProperty("persilKode").ToString().Trim()).Distinct().ToArray();
+        if (persilReader is null)
+            return StatusCode(503, new { message = "Pembaca persil belum tersedia." });
+        try
+        {
+            var rows = await persilReader.ListQcAsync(catalog);
+            var found = rows.Take(PersilReader.MaxRows).Select(p => p.PersilKode);
+            return codes.Except(found).FirstOrDefault() is { } missing
+                ? BadRequest(new { message = $"Persil {missing} tidak ditemukan di view persil nanas aktif untuk company ini." })
+                : null;
+        }
+        catch (Exception error) when (error is System.Data.Common.DbException or InvalidOperationException)
+        {
+            logger?.LogError(error, "Gagal membaca view persil pengiriman QC {Source}", catalog.Key);
+            return StatusCode(503, new { message = "Gagal membaca view persil nanas. Coba lagi beberapa saat." });
+        }
+    }
 
     private ObjectResult NoAccess(string action) =>
         StatusCode(StatusCodes.Status403Forbidden, new { message = $"Anda tidak memiliki akses untuk {action}." });

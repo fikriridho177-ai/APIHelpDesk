@@ -104,6 +104,8 @@ public class QcForm
     // KELAPA / NANAS — menentukan prefix nomor & sumber persil.
     public string Commodity { get; set; } = "";
 
+    public int? CompanyId { get; set; }
+
     public string? Description { get; set; }
 
     // Versi form: satu Code boleh punya beberapa versi; inspeksi lama tetap merujuk versinya.

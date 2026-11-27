@@ -44,7 +44,7 @@ public class QcMasterService(AppDbContext db)
         {
             Code = code, Name = name, Commodity = commodity, Description = Trim(dto.Description),
             Pattern = pattern, TemplateFile = Trim(dto.TemplateFile), PrintTitle = Trim(dto.PrintTitle) ?? name,
-            ExcelCode = Trim(dto.ExcelCode), EffectiveFrom = dto.EffectiveFrom,
+            ExcelCode = Trim(dto.ExcelCode), EffectiveFrom = dto.EffectiveFrom, CompanyId = ReadCompanyId(dto.CompanyId),
             Version = versions.Count == 0 ? 1 : versions.Max() + 1,
             Active = true, CreatedBy = userId, CreatedAt = DateTime.UtcNow
         };
@@ -67,6 +67,7 @@ public class QcMasterService(AppDbContext db)
         form.PrintTitle = Trim(dto.PrintTitle) ?? form.Name;
         form.ExcelCode = Trim(dto.ExcelCode);
         form.EffectiveFrom = dto.EffectiveFrom;
+        form.CompanyId = dto.CompanyId == null ? form.CompanyId : ReadCompanyId(dto.CompanyId);
         form.UpdatedBy = userId;
         form.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
@@ -477,7 +478,14 @@ public class QcMasterService(AppDbContext db)
 
     private static QcFormMasterDto ToDto(QcForm x, int inspectionCount) =>
         new(x.Id, x.Code, x.Name, x.Commodity, x.Description, x.Active, x.Version, x.EffectiveFrom,
-            x.Pattern, x.TemplateFile, x.PrintTitle, x.ExcelCode, inspectionCount, x.CreatedAt, x.UpdatedAt);
+            x.Pattern, x.TemplateFile, x.PrintTitle, x.ExcelCode, inspectionCount, x.CreatedAt, x.UpdatedAt, x.CompanyId);
+
+    private static int? ReadCompanyId(int? id) => id switch
+    {
+        null or 0 => null,
+        > 0 => id,
+        _ => throw new QcValidationException("Company ID harus positif atau kosong.")
+    };
 
     private static QcPersilDto ToDto(QcPersil x) =>
         new(x.Id, x.Sumber, x.PersilId, x.PersilKode, x.NamaPersil, x.Komoditas, x.WilayahKode,

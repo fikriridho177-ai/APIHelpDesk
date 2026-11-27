@@ -5,11 +5,11 @@ namespace AuthUtility.Application.DTOs.Qc;
 public record QcFormMasterDto(
     int Id, string Code, string Name, string Commodity, string? Description, bool Active,
     int Version, DateOnly? EffectiveFrom, string? Pattern, string? TemplateFile,
-    string? PrintTitle, string? ExcelCode, int InspectionCount, DateTime CreatedAt, DateTime? UpdatedAt);
+    string? PrintTitle, string? ExcelCode, int InspectionCount, DateTime CreatedAt, DateTime? UpdatedAt, int? CompanyId = null);
 
 public record QcFormSaveDto(
     string Code, string Name, string Commodity, string? Description,
-    string? Pattern, string? TemplateFile, string? PrintTitle, string? ExcelCode, DateOnly? EffectiveFrom);
+    string? Pattern, string? TemplateFile, string? PrintTitle, string? ExcelCode, DateOnly? EffectiveFrom, int? CompanyId = null);
 
 public record QcApprovalStepDto(
     int Id, int FormId, int Level, string Label, string? JabatanKode,

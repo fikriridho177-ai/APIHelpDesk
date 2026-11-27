@@ -260,16 +260,17 @@ public class QcMasterTests
         await using var db = NewDb();
         var source = new FakeSource(new()
         {
-            ["KLP"] = new() { Raw("1", "A"), Raw("2", "B") },
-            ["TNM_NNS"] = new()
+            ["RSUP_KELAPA"] = new() { Raw("1", "A"), Raw("2", "B") },
+            ["RSTM_NANAS"] = new()
             {
-                new("TNM_NNS", "9", "TM-19-10AA", null, "NANAS", "RSTM", null, null, null, 1, 2016, 2m, 8, 4800, null, null)
+                new("RSTM_NANAS", "9", "TM-19-10AA", null, "NANAS", "RSTM", null, null, null, 1, 2016, 2m, 8, 4800, null, null)
             }
         });
-        await new QcPersilSyncService(db, source).SyncAsync(null, "admin");
+        var synced = await new QcPersilSyncService(db, source).SyncAsync(null, "admin");
+        Assert.Equal(6, synced.Count);
         var master = new QcMasterService(db);
 
-        var page = await master.ListPersilAsync("KLP", "KIN1", null, null, false, 1, 1);
+        var page = await master.ListPersilAsync("RSUP_KELAPA", "KIN1", null, null, false, 1, 1);
         Assert.Equal(2, page.Total);
         Assert.Single(page.Rows);
         Assert.Equal(2, page.PerSumber.Count);

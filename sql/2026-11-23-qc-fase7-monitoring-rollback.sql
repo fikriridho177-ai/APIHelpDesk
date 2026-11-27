@@ -1,0 +1,10 @@
+﻿BEGIN;
+DROP VIEW IF EXISTS "vwQcFindingAging";
+DROP VIEW IF EXISTS "vwQcApprovalPending";
+DROP VIEW IF EXISTS "vwQcCoverage";
+DROP VIEW IF EXISTS "vwQcRekapWilayahBulanan";
+DROP VIEW IF EXISTS "vwQcMonitoringHeader";
+DROP INDEX IF EXISTS "IX_TrnQcFinding_QcAging_Active";
+DROP INDEX IF EXISTS "IX_TrnQcInspection_QcCoverage_Parcel";
+DROP INDEX IF EXISTS "IX_TrnQcInspection_QcMonitoring_Period";
+COMMIT;

@@ -36,7 +36,7 @@ public class SensusMobileController(
 
         return Ok(new SnsMobileMasterDto(
             await SensusMasterController.QueryJenis(db, activeOnly: true),
-            PersilReader.Sources.Values
+            PersilReader.CompanySources.Values
                 .Select(s => new SnsPersilSumberDto(s.Key, s.Label, s.Database, s.Komoditas))
                 .ToList()));
     }
@@ -56,11 +56,14 @@ public class SensusMobileController(
             if (terpotong) rows.RemoveAt(rows.Count - 1);
             return Ok(new { sumber = source.Key, source.Komoditas, total = rows.Count, terpotong, rows });
         }
-        catch (DbException error)
+        catch (Exception error) when (error is DbException || source.ConnectionName != null && error is InvalidOperationException)
         {
             return SensusPersilController.SourceError(logger, source, error);
         }
     }
+
+    private static string? ResolveLocationCode(string? master, string? manual, string? existing) =>
+        !string.IsNullOrWhiteSpace(master) ? master : manual is null ? existing : manual.Trim() is { Length: > 0 } code ? code : null;
 
     [HttpPost("submit")]
     public async Task<IActionResult> Submit(SnsMobileSubmitRequest body)
@@ -91,7 +94,7 @@ public class SensusMobileController(
 
         // Persil harus ada & aktif di MyPAD / RSUPPKB.
         var source = PersilReader.Find(body.PersilSumber);
-        if (source == null) return BadRequest(new { message = "Sumber persil tidak dikenal (KLP, TNM_NNS, LHN_NNS, PNN)." });
+        if (source == null) return BadRequest(new { message = "Sumber persil tidak dikenal." });
         if (string.IsNullOrWhiteSpace(body.PersilId)) return BadRequest(new { message = "PersilId wajib diisi." });
 
         var historicalIds = existing?.HptDetails.Select(x=>x.HptId).ToHashSet() ?? new HashSet<int>();
@@ -134,7 +137,7 @@ public class SensusMobileController(
         {
             persil = await persilReader.FindSensusAsync(source, body.PersilId);
         }
-        catch (DbException error)
+        catch (Exception error) when (error is DbException || source.ConnectionName != null && error is InvalidOperationException)
         {
             return SensusPersilController.SourceError(logger, source, error);
         }
@@ -183,6 +186,10 @@ public class SensusMobileController(
         var missing = parameters.Where(p => p.Wajib && details.All(d => d.ParameterId != p.Id)).Select(p => p.Name).ToList();
         if (missing.Count > 0) return BadRequest(new { message = $"Parameter wajib belum diisi: {string.Join(", ", missing)}." });
 
+        if ((string.IsNullOrWhiteSpace(persil.Wilayah) && body.KodeWilayah?.Trim().Length > 50) ||
+            (string.IsNullOrWhiteSpace(persil.Afdeling) && body.KodeAfdeling?.Trim().Length > 50))
+            return BadRequest(new { message = "Kode wilayah dan afdeling manual maksimal 50 karakter." });
+
         var fotos = body.Fotos
             .Where(f => !string.IsNullOrWhiteSpace(f.FileUrl))
             .Select(f => new SnsFoto
@@ -199,15 +206,17 @@ public class SensusMobileController(
 
         var header = existing ?? new SnsHeader { ClientUuid = body.ClientUuid, PetugasUserId = userId };
         var fromStatus = existing?.Status;
-        if(existing!=null && (header.PersilSumber!=source.Key || header.PersilId!=(persil.PersilId??body.PersilId.Trim())))
+        var persilId = persil.PersilId ?? body.PersilId.Trim();
+        var samePersil = existing != null && header.PersilSumber == source.Key && header.PersilId == persilId;
+        if (existing != null && !samePersil)
             SensusBusinessContext.Apply(header,new SnsBusinessInput{JenisForm=jenisForm},null);
 
         header.JenisId = isParcel ? null : selectedKinds.Single().Id;
         header.PersilSumber = source.Key;
-        header.PersilId = persil.PersilId ?? body.PersilId.Trim();
+        header.PersilId = persilId;
         header.PersilKode = persil.Kode;
-        header.KodeWilayah = persil.Wilayah;
-        header.KodeAfdeling = persil.Afdeling;
+        header.KodeWilayah = ResolveLocationCode(persil.Wilayah, body.KodeWilayah, samePersil ? header.KodeWilayah : null);
+        header.KodeAfdeling = ResolveLocationCode(persil.Afdeling, body.KodeAfdeling, samePersil ? header.KodeAfdeling : null);
         header.Komoditas = source.Komoditas;
         header.BlokId = null;
         header.TanggalSensus = body.TanggalSensus;

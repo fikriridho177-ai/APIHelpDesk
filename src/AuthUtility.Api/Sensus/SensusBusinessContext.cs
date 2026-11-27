@@ -35,10 +35,10 @@ public static class SensusBusinessContext
         }
         var phase=Text("FaseTanaman","StatusTanaman","TM_TBM","StatusTM")?.ToUpperInvariant();
         if(phase is not ("TM" or "TBM"))phase=null;
-        var population=Number("JumlahPokok","JumlahPohon","Populasi","JlhPohon","JmlPohon");
-        var rawPlant=Raw("BulanTanam","TanggalTanam","TglTanam","BlnTanam");
+        var population=Number("JumlahPokok","JumlahPohon","Populasi","JlhPohon","JmlPohon","JumlahPohonKelapa","JumlahTanaman","SisaTanaman");
+        var rawPlant=Raw("BulanTanam","TanggalTanam","TglTanam","BlnTanam","TglTanamKelapa");
         var planting=rawPlant is DateTime date?date.ToString("yyyy-MM"):Convert.ToString(rawPlant,CultureInfo.InvariantCulture)?.Trim();
-        return new(status,phase,Number("LuasHa","Luas","LuasNetto","LuasTanam"),population is >=0 and <=int.MaxValue && population==decimal.Truncate(population.Value)?(int)population.Value:null,planting);
+        return new(status,phase,Number("LuasHa","Luas","LuasNetto","LuasTanam","LuasLahanKelapa","HA","LuasLahan"),population is >=0 and <=int.MaxValue && population==decimal.Truncate(population.Value)?(int)population.Value:null,planting);
     }
 
     public static string Form(SnsBusinessInput? input,SnsHeader? existing=null)=>(input?.JenisForm??existing?.JenisForm??"FORM1").Trim().ToUpperInvariant();
@@ -82,7 +82,12 @@ public partial class PersilReader
     private static Persil ForSensus(Persil p)=>p with{Sensus=SensusBusinessContext.FromPersil(p.Detail??new()),Detail=null};
     public async Task<List<Persil>> ListSensusAsync(Source source,string? wilayah=null)=>
         (await ListAsync(source,wilayah,withDetail:true)).Select(ForSensus).ToList();
-    public async Task<Persil?> FindSensusAsync(Source source,string id)=>
-        (await QueryPersil(source,"TOP (1)","NotActive = 0 AND CAST(PersilID AS varchar(100)) = @persilId",new(){["@persilId"]=id.Trim()},true))
-        .Select(ForSensus).FirstOrDefault();
+    public async Task<Persil?> FindSensusAsync(Source source, string id)
+    {
+        var persil = source.ConnectionName != null
+            ? await FindCompanyPersilAsync(source, id, withDetail: true)
+            : (await QueryPersil(source, "TOP (1)", "NotActive = 0 AND CAST(PersilID AS varchar(100)) = @persilId",
+                new() { ["@persilId"] = id.Trim() }, true)).FirstOrDefault();
+        return persil == null ? null : ForSensus(persil);
+    }
 }
