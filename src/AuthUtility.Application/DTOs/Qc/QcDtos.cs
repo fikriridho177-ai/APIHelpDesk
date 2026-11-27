@@ -16,7 +16,8 @@ public record QcFormDto(
     string Name,
     string Commodity,
     string? Description,
-    bool Active
+    bool Active,
+    int? CompanyId = null
 );
 
 /* ---------- Inspection: list ---------- */

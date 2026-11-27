@@ -35,7 +35,7 @@ public class SensusPersilController(
 
             return Ok(new PersilResultDto(source.Key, rows.Count, terpotong, rows));
         }
-        catch (DbException error)
+        catch (Exception error) when (error is DbException || source.ConnectionName != null && error is InvalidOperationException)
         {
             return SourceError(logger, source, error);
         }
@@ -53,7 +53,7 @@ public class SensusPersilController(
         {
             return Ok(await reader.WilayahAsync(source));
         }
-        catch (DbException error)
+        catch (Exception error) when (error is DbException || source.ConnectionName != null && error is InvalidOperationException)
         {
             return SourceError(logger, source, error);
         }
@@ -61,7 +61,7 @@ public class SensusPersilController(
 
     private Task<bool> CanRead() => permissions.HasPermissionAsync(User, SnsMenu.MasterLokasi, MenuPermission.Read);
 
-    public static ObjectResult SourceError(ILogger logger, PersilReader.Source source, DbException error)
+    public static ObjectResult SourceError(ILogger logger, PersilReader.Source source, Exception error)
     {
         logger.LogError(error, "Gagal membaca {Table} dari {Database}", source.Table, source.Database);
         return new ObjectResult(new { message = $"Gagal membaca data dari database {source.Database}. Coba lagi beberapa saat." })

@@ -12,11 +12,12 @@ namespace AuthUtility.Api.Sensus;
 //   TNM_NNS -> MyPAD   tblNNSTrnInventarisTanamanNenas (Kode)                         komoditas NANAS
 //   LHN_NNS -> MyPAD   tblNNSTrnInventarisLahanNenas   (Kode)                         komoditas NANAS
 //   PNN     -> RSUPPKB tblMstPersilKelapa              (Kode)                         komoditas KELAPA
-public partial class PersilReader(MyPADDbContext myPad, RSUPPKBDbContext rsuppkb)
+public partial class PersilReader(MyPADDbContext myPad, RSUPPKBDbContext rsuppkb, IConfiguration? configuration = null)
 {
     public const int MaxRows = 20000;
 
-    public record Source(string Key, string Label, string Database, string Table, string CodeColumn, bool HasAfdeling, string Komoditas);
+    public record Source(string Key, string Label, string Database, string Table, string CodeColumn, bool HasAfdeling,
+        string Komoditas, string? ConnectionName = null);
 
     // Detail = semua kolom tabel sumber (nama kolom asli -> nilai), hanya diisi bila ListAsync(..., withDetail: true).
     public record Persil(string Sumber, string Kode, string? Afdeling, string? Wilayah, double? Latitude, double? Longitude, string? PersilId,
@@ -35,12 +36,16 @@ public partial class PersilReader(MyPADDbContext myPad, RSUPPKBDbContext rsuppkb
         ["PNN"] = new("PNN", "Persil Kelapa RSUPPKB", "RSUPPKB", "tblMstPersilKelapa", "Kode", false, "KELAPA"),
     };
 
-    public static Source? Find(string? key) => Sources.TryGetValue(key ?? "", out var s) ? s : null;
+    public static Source? Find(string? key) =>
+        CompanySources.GetValueOrDefault(key ?? "") ?? Sources.GetValueOrDefault(key ?? "");
 
     // Daftar persil aktif. Mengembalikan MaxRows + 1 baris bila data lebih banyak (untuk tanda "terpotong").
     // withDetail = SELECT * (semua kolom ke Persil.Detail) - dipakai halaman Master; mobile tetap ringkas.
     public Task<List<Persil>> ListAsync(Source source, string? wilayah = null, string? search = null, bool withDetail = false)
     {
+        if (source.ConnectionName != null)
+            return ListCompanyPersilsAsync(source, wilayah, search, withDetail);
+
         var where = "NotActive = 0";
         var parameters = new Dictionary<string, object>();
 
@@ -62,13 +67,16 @@ public partial class PersilReader(MyPADDbContext myPad, RSUPPKBDbContext rsuppkb
     // Satu persil aktif berdasarkan PersilID (dipakai validasi kiriman Android).
     public async Task<Persil?> FindAsync(Source source, string persilId)
     {
+        if (source.ConnectionName != null)
+            return await FindCompanyPersilAsync(source, persilId, withDetail: false);
+
         var rows = await QueryPersil(source, "TOP (1)", "NotActive = 0 AND CAST(PersilID AS varchar(100)) = @persilId",
             new() { ["@persilId"] = persilId.Trim() });
         return rows.FirstOrDefault();
     }
 
     public Task<List<string>> WilayahAsync(Source source) =>
-        QueryAsync(source, $@"
+        source.ConnectionName != null ? CompanyWilayahAsync(source) : QueryAsync(source, $@"
             SELECT DISTINCT KodeWilayah
             FROM {source.Table}
             WHERE NotActive = 0 AND KodeWilayah IS NOT NULL AND LTRIM(RTRIM(KodeWilayah)) <> ''

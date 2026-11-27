@@ -296,6 +296,8 @@ public class SnsMobileSubmitRequest
     // Persil dari GET /api/sensus/mobile/persil: sumber (KLP, TNM_NNS, LHN_NNS, PNN) + PersilID.
     public string PersilSumber { get; set; } = "";
     public string PersilId { get; set; } = "";
+    public string? KodeWilayah { get; set; }
+    public string? KodeAfdeling { get; set; }
     public DateOnly TanggalSensus { get; set; }
     public int JumlahPokokSampel { get; set; }
     public int JumlahPokokTerserang { get; set; }

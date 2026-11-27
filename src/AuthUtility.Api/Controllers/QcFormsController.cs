@@ -35,7 +35,7 @@ public class QcFormsController(AppDbContext db) : ControllerBase
             .ToList();
 
         return Ok(forms.Select(x => new QcFormDto(
-            x.Id, x.Code, x.Name, x.Commodity, x.Description, x.Active)));
+            x.Id, x.Code, x.Name, x.Commodity, x.Description, x.Active, x.CompanyId)));
     }
 
     // Detail satu form (versi terbaru bila kode punya beberapa versi).
@@ -51,6 +51,6 @@ public class QcFormsController(AppDbContext db) : ControllerBase
             .FirstOrDefaultAsync(ct);
         if (form == null) return NotFound(new { message = "Form QC tidak ditemukan." });
 
-        return Ok(new QcFormDto(form.Id, form.Code, form.Name, form.Commodity, form.Description, form.Active));
+        return Ok(new QcFormDto(form.Id, form.Code, form.Name, form.Commodity, form.Description, form.Active, form.CompanyId));
     }
 }

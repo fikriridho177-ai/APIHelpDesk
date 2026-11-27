@@ -228,7 +228,7 @@ public partial class SensusController(
         {
             terlambat = await GetPersilTerlambat(source, jenisId, wilayah, today, Math.Max(1, hariTerlambat));
         }
-        catch (DbException error)
+        catch (Exception error) when (error is DbException || source.ConnectionName != null && error is InvalidOperationException)
         {
             logger.LogError(error, "Gagal membaca persil {Sumber} untuk monitoring", source.Key);
             terlambatError = $"Gagal membaca data persil dari database {source.Database}.";
@@ -294,7 +294,7 @@ public partial class SensusController(
                 combos.Count(x => x.Status == "TERLAMBAT"),
                 page, pageSize, rows, null));
         }
-        catch (DbException error)
+        catch (Exception error) when (error is DbException || source.ConnectionName != null && error is InvalidOperationException)
         {
             logger.LogError(error, "Gagal membaca status persil {Sumber}", source.Key);
             return Ok(new SnsPersilStatusResultDto(source.Key, 0, 0, 0, 0, page, pageSize, new(),

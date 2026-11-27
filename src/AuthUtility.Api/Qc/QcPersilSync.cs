@@ -25,7 +25,9 @@ public class QcPersilSourceReader(PersilReader reader) : IQcPersilSourceReader
     {
         var source = PersilReader.Find(sumber)
             ?? throw new ArgumentException($"Sumber persil tidak dikenal: {sumber}.");
-        var rows = await reader.ListAsync(source, null, null, true);
+        var rows = source.ConnectionName != null
+            ? await reader.ListCompanyPersilsForSyncAsync(source)
+            : await reader.ListAsync(source, withDetail: true);
         var list = new List<QcPersilRaw>(rows.Count);
         foreach (var row in rows)
         {
@@ -43,9 +45,10 @@ public class QcPersilSourceReader(PersilReader reader) : IQcPersilSourceReader
         var id = Str(d, "PersilID") ?? row.PersilId;
         if (string.IsNullOrWhiteSpace(id)) return null;
         var kode = source.Key == "KLP" ? Str(d, "KodeSubPersil") ?? row.Kode : row.Kode;
+        var isNanasInventory = source.Key == "TNM_NNS" || source.ConnectionName != null && source.Komoditas == "NANAS";
         var tanam = source.Key switch
         {
-            "TNM_NNS" => Date(d, "TglTanam"),
+            _ when isNanasInventory => Date(d, "TglTanam"),
             "LHN_NNS" => Date(d, "S_Tanam"),
             _ => Date(d, "TglTanamKelapa")
         };
@@ -58,11 +61,11 @@ public class QcPersilSourceReader(PersilReader reader) : IQcPersilSourceReader
             Str(d, "KodeAfdeling") ?? row.Afdeling,
             Str(d, "KCB"),
             tanam?.Month, tanam?.Year,
-            source.Key == "TNM_NNS" ? Dec(d, "HA") ?? Dec(d, "LuasLahan")
+            isNanasInventory ? Dec(d, "HA") ?? Dec(d, "LuasLahan")
                 : Dec(d, "LuasLahanKelapa") ?? Dec(d, "LuasLahan"),
-            Int(d, source.Key is "TNM_NNS" or "LHN_NNS" ? "Jalur" : "Jumlah_Jalur")
+            Int(d, isNanasInventory || source.Key == "LHN_NNS" ? "Jalur" : "Jumlah_Jalur")
                 ?? Int(d, "JumlahBaris") ?? Int(d, "Baris"),
-            source.Key == "TNM_NNS" ? FirstPositive(Int(d, "JumlahTanaman"), Int(d, "SisaTanaman"))
+            isNanasInventory ? FirstPositive(Int(d, "JumlahTanaman"), Int(d, "SisaTanaman"))
                 : source.Key == "LHN_NNS" ? null
                 : Int(d, "JumlahPohonKelapa"),
             Str(d, "KodePemborong"), Str(d, "Pemborong"));
@@ -131,7 +134,7 @@ public class QcPersilSyncService(AppDbContext db, IQcPersilSourceReader source)
     public async Task<IReadOnlyList<QcSyncSourceResult>> SyncAsync(string? sumber, string? userId, CancellationToken ct = default)
     {
         var keys = string.IsNullOrWhiteSpace(sumber)
-            ? PersilReader.Sources.Keys.ToList()
+            ? PersilReader.CompanySources.Keys.ToList()
             : new List<string> { sumber.Trim().ToUpperInvariant() };
         var results = new List<QcSyncSourceResult>();
         var now = DateTime.UtcNow;
