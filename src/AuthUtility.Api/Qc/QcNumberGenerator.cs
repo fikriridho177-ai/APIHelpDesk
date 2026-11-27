@@ -9,6 +9,13 @@ namespace AuthUtility.Api.Qc;
 // Finding: tetap dari identity Id, pola Qc:Numbering:FindingPattern (QC-{prefix}-F-{year}-{seq}).
 public class QcNumberGenerator(IConfiguration config, IQcNumberSeqStore seqStore)
 {
+    private static readonly Dictionary<string, string> DefaultPrefixByCommodity =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["KELAPA"] = "KLP",
+            ["NANAS"] = "NNS",
+        };
+
     // Contoh hasil: QC-PANEN-KLP/W1/2026/11/0001
     public async Task<string> GenerateInspectionNoAsync(
         string formCode, string? wilayahKode, DateOnly inspectionDate, CancellationToken ct = default)
@@ -50,6 +57,7 @@ public class QcNumberGenerator(IConfiguration config, IQcNumberSeqStore seqStore
     private string GetPrefix(string commodity)
     {
         var p = config[$"Qc:Numbering:PrefixByCommodity:{commodity}"];
-        return string.IsNullOrWhiteSpace(p) ? commodity : p;
+        if (!string.IsNullOrWhiteSpace(p)) return p;
+        return DefaultPrefixByCommodity.TryGetValue(commodity, out var fallback) ? fallback : commodity;
     }
 }
