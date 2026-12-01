@@ -98,13 +98,13 @@ public class IotMonitoringController(
                     SECOND, H.ReceivedAt, GETDATE()
                 ) AS AgeSeconds,
 
-                D.RawDtlID,
-                D.SensorParameterID,
-                P.ParameterCode,
+                V.RawDtlID,
+                V.SensorParameterID,
+                V.ParameterCode,
 
-                R.NilaiHasil,
-                D.StatusData,
-                R.StatusHasil
+                V.NilaiKalibrasi,
+                V.StatusData,
+                V.StatusKalibrasi
 
             FROM dbo.MstLogger AS L
 
@@ -120,24 +120,8 @@ public class IotMonitoringController(
                     {IotMonitoringSql.LatestPayloadOrderBy}
             ) AS H
 
-            LEFT JOIN dbo.TrnLoggerRawDtl AS D
-                ON D.RawID = H.RawID
-
-            LEFT JOIN dbo.MstSensorParameter AS P
-                ON P.SensorParameterID = D.SensorParameterID
-
-            OUTER APPLY
-            (
-                SELECT TOP (1)
-                    X.NilaiHasil,
-                    X.StatusHasil
-                FROM dbo.TrnLoggerHasil AS X
-                WHERE X.RawDtlID = D.RawDtlID
-                  AND X.IsCurrent = 1
-                ORDER BY
-                    X.ProcessedAt DESC,
-                    X.HasilID DESC
-            ) AS R
+            LEFT JOIN dbo.vw_WadLoggerKalibrasi AS V
+                ON V.RawID = H.RawID
 
             WHERE
                 (@sourceType IS NULL
@@ -146,7 +130,7 @@ public class IotMonitoringController(
             ORDER BY
                 L.SourceType,
                 L.LoggerCode,
-                D.RawDtlID;
+                V.RawDtlID;
             """;
 
         try

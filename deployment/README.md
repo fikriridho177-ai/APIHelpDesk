@@ -194,6 +194,8 @@ For split Dokploy Applications, roll back the Backend and Frontend to compatible
 
 Before deploying this API version, back up PostgreSQL and manually run `sql/2026-11-16-wad-reporting.sql` on the intended database. It is additive/idempotent and creates `WadObject`, `WadReport`, and `WadReportPhoto`, including report/object/photo foreign keys and retry request-ID indexes. It does not grant permissions or seed operational master data. Do not run `sql/wad-reporting-demo-fixture.sql` on production; it is an explicit, labeled test fixture.
 
+**Pre-rename script (label added 2026-11-26).** `sql/2026-11-16-wad-reporting.sql` and `sql/wad-reporting-demo-fixture.sql` use the pre-rename table names (`WadObject`, `WadReport`, `WadReportPhoto`). Run them only on a database that has **not yet** run `sql/2026-11-26-rename-tables-mst-utl-trn.sql`. After the rename, the DDL script would create empty duplicate legacy tables, and the fixture would insert into a non-existent legacy table. The current code uses `MstWadObject`, `TrnWadReport`, and `TrnWadReportPhoto`. For a fresh install, run this script first, then the rename migration (see "Historical SQL scripts and rename compatibility" below).
+
 Populate `WadObject` from verified business masters: module, unique code, name, type, region, location, and the relevant parcel area or project target/unit/PIC/dates. Peat references are in centimetres; `ELEVATION` means reference minus measured elevation, `EXPOSED_ROD` means measured exposed length minus reference. Leave method/reference/thresholds null until confirmed by WAD. `VerifyDropCm` and `CriticalDropCm` are master-specific, not assumed constants. A report keeps its reference/method snapshot on same-object edits. `IsDemo=true` must be used for any test object; do not mix demo and operational regions.
 
 All four pages use the existing `WAD_ECS_STASIUN` menu permission: Read for list/detail/photos, Create for new reports/photo attachments, Update for editing/removing photos. Edits and attachments additionally require ownership or superadmin. Grant these deliberately in menu access; no new blanket admin grants are applied by the migration. Creator and UTC audit timestamps are server-generated; the UI displays audit time in WIB.
@@ -213,6 +215,8 @@ The local verification does not verify live mounts. On 2026-11-16, a request fro
 ## Real-time MQTT bridge and OTA
 
 Before deploying this API version, back up PostgreSQL and manually run `sql/2026-11-17-iot-mqtt-bridge.sql`. It is additive/idempotent: it adds `IotOtaJob.JobNumber` (identity, unique index) and `IotDeviceAgent.LastBatteryVolt`. It does not change permissions or device records.
+
+**Pre-rename script (label added 2026-11-26).** This script uses the pre-rename names `"IotOtaJob"` and `"IotDeviceAgent"`. Run it only before `sql/2026-11-26-rename-tables-mst-utl-trn.sql`. After the rename those relations no longer exist, so the `ALTER TABLE` statements fail with "relation does not exist". The current equivalents are `TrnIotOtaJob.JobNumber` and `MstIotDeviceAgent.LastBatteryVolt`, which the production database already has.
 
 Broker requirements: MQTT over TCP `1883` for ESP devices and MQTT over WebSocket `9001` for the browser (EMQX 5 uses `8083`/`8084`). A ready-to-edit Eclipse Mosquitto config lives in `deployment/mosquitto/mosquitto.conf`, with `deployment/mosquitto/acl` granting firmware read/write on `rsup/wad/devices/#` and a browser account read-only on status/telemetry plus publish on `cmd`. It enables persistence and retain, and it keeps anonymous access disabled:
 
@@ -304,3 +308,86 @@ Check the connection string names and network routes in `deployment/.env`, then 
 ### SQL Server pre-login TLS handshake fails
 
 If the API log contains `Encryption(ssl/tls) handshake failed` or `Received an unexpected EOF`, confirm that the SQL Server connection string has `Encrypt=False;TrustServerCertificate=True`. If the error persists after a fresh deployment, the SQL Server may enforce encryption with an incompatible TLS configuration; fix the SQL Server certificate/TLS policy or use a private VPN route to a compatible instance. Do not publish SQL Server port `1433` to the public internet.
+
+## Table rename release 2026-11-26 (Mst/Utl/Trn standardization)
+
+This release renames 25 PostgreSQL tables in `helpdeskasd` (`public` schema) to the `Mst`/`Utl`/`Trn` PascalCase convention, e.g. `WadObject` → `MstWadObject`, `trx_wad_log_overflow` → `TrnWadOverflowLog`, `IotDeviceReport` → `TrnIotDeviceReport`, `MstQcNumberSeq` → `UtlQcNumberSeq`. Entity class names, API payloads, and endpoints do not change; only the physical table names change. The seven `IotCleanupBackup_20261124_*` tables are never touched.
+
+**This migration and the code changes must be deployed together in one maintenance window.** The new code expects the new table names and the old code expects the old names; running either side alone breaks IoT/MQTT ingest, WAD pages, QC numbering, or request logging.
+
+Files:
+
+- `sql/2026-11-26-rename-tables-mst-utl-trn.sql` — forward migration (idempotent, advisory-locked, renames tables and best-effort renames sequences/indexes/constraints).
+- `sql/2026-11-26-rename-tables-mst-utl-trn-rollback.sql` — full rollback.
+
+Deploy order:
+
+1. Back up PostgreSQL (`pg_dump`), including row counts for the 25 tables.
+2. Run the forward migration against the production database and confirm the output lists 25 renamed tables with no error.
+3. Verify row counts per table match the pre-migration counts.
+4. Deploy Backend and Frontend. Verify: request log view, QC numbering (create one draft inspection), WAD pages (overflow logs, subsiden, photos), live telemetry/OTA status, and MQTT bridge ingest.
+5. Check the two views (`VwLynRequestMonitoring`, `VwQcApprovalPending`) still query successfully — PostgreSQL views follow the rename by OID.
+
+Rollback: run `sql/2026-11-26-rename-tables-mst-utl-trn-rollback.sql`, then redeploy the previous Backend/Frontend commits. The rollback restores table names and the original sequence/index/constraint names.
+
+Status: verified on a local throwaway PostgreSQL 18 cluster loaded with a production schema + data copy — all 25 tables renamed, row counts identical before and after, views queryable, and rollback fully restores the original names. It has **not** been run on the production database; run and verify it on the target environment as above before opening the service to users.
+
+### Historical SQL scripts and rename compatibility
+
+Every `sql/*.sql` file below was reviewed against the rename on 2026-11-26. Scripts marked **pre-rename only** must not be run against a database that has already applied the forward rename migration. None of these scripts were executed on production during this review.
+
+**Meaning of the `[RENAME 2026-11-26]` label.** The label is an audit marker added to the file header on 2026-11-26; it does **not** mean the script has already been applied, and it does not make the script safe to rerun. It only flags that the file was reviewed against the Mst/Utl/Trn rename and states what happens before vs. after it. The authoritative decisions are the "Before rename" / "After rename" columns below and the schema-condition matrix after them.
+
+| Script | Objects / purpose | Before rename | After rename |
+| --- | --- | --- | --- |
+| `2026-11-07-iot-ota-control-plane.sql` | Creates the IoT control-plane tables (`IotDeviceAgent`, `IotDeviceCredential`, `IotOtaJob`, …) | Valid | **Pre-rename only.** `CREATE TABLE IF NOT EXISTS` recreates empty legacy tables next to the renamed ones |
+| `2026-11-11-qc-core-schema.sql` | Creates QC tables including `HistoryQcInspection` | Valid | **Pre-rename only.** Creates a duplicate legacy `HistoryQcInspection` |
+| `2026-11-16-wad-reporting.sql` | Creates `WadObject`, `WadReport`, `WadReportPhoto` | Valid | **Pre-rename only.** Creates empty legacy duplicates |
+| `2026-11-17-wad-real-data.sql` | Creates and seeds `mst_wad_bangunan_air`, `trx_wad_log_overflow*`, `trx_wad_subsiden*`, `trx_wad_sipon`, `trx_wad_lahan_tergenang` | Valid | **Pre-rename only.** Recreates the legacy snake_case tables; constraints/FKs would no longer match the renamed data |
+| `2026-11-17-iot-mqtt-bridge.sql` | `ALTER` on `IotOtaJob`, `IotDeviceAgent` | Valid | **Pre-rename only.** Fails: relation does not exist |
+| `2026-11-18_monitoring_views.sql` | Recreates monitoring views (`VwLynRequestMonitoring` uses `HistoryLynRequestLog`) | Valid | **Pre-rename only.** Fails: `HistoryLynRequestLog` does not exist |
+| `2026-11-19-iot-test-device-cleanup.sql` | Dry-run/DELETE cleanup of test IoT rows | Valid | **Pre-rename only.** Fails: legacy IoT relations do not exist |
+| `2026-11-19-qc-foundation.sql` | Creates QC foundation tables incl. `MstQcNumberSeq` | Valid | **Pre-rename only.** Creates an unused duplicate `MstQcNumberSeq` beside `UtlQcNumberSeq` |
+| `2026-11-19-qc-foundation-rollback.sql` | Drops QC foundation tables | Valid | **Pre-rename only.** Would not touch the renamed `UtlQcNumberSeq`; do not use as a post-rename rollback |
+| `2026-11-19-qc-fase2-workflow.sql` | Adds QC workflow objects/views referencing `HistoryQcInspection` | Valid | **Pre-rename only.** Fails on the missing legacy relation |
+| `2026-11-23-rename-device-type-awlcr-esp32.sql` | Data update on `IotDeviceAgent` | Valid | **Pre-rename only.** Fails: relation does not exist |
+| `2026-11-26-persil-master-sync.sql` | Creates `MstPersil` (name unchanged) and adds `Latitude`/`Longitude` to `WadObject` | Valid — **must run before the rename** | **Partially incompatible.** `CREATE TABLE IF NOT EXISTS "MstPersil"` is harmless, but `ALTER TABLE "WadObject"` fails and the wrapping transaction rolls back |
+| `2026-11-26-gis-edit-staging.sql` | Creates `TrnGisLayerEdit` with FK to `TrnLynRequest` | Valid | **Compatible both.** Names are already final |
+| `2026-11-26-wad-persil-identity.sql` | Adds nullable `persil_master_id` + FK/index to `TrnWadSipon`, `TrnWadLahanTergenang` | N/A — guard rejects pre-rename schema | **Post-rename only.** Run after the rename and `MstPersil` exist; no backfill |
+| `2026-11-26-wad-persil-identity-rollback.sql` | Archives non-null `persil_master_id` links into `UtlWadPersilLinkArchive`, then drops the link columns/FK/indexes (text `persil` kept) | N/A | **Post-rename only.** Row data is preserved; archived links can be restored with the documented UPDATE after re-applying the forward migration |
+| `wad-reporting-demo-fixture.sql` | Demo/test rows for WAD reports | Dev/test only | Dev/test only; would target the legacy table |
+| `contoh_sensus_rna_ulat_api.sql` | Example query using `HistorySnsLog` | Example only | Example only; must be updated to `TrnSnsLog` before reuse |
+| `2026-11-18_rename_tables_category_prefix.sql` and `2026-11-18_rename_tables_rollback.sql` | The previous (Nov 18) rename and its rollback | Historical | **Do not run.** Already applied; rerunning would target names that no longer exist |
+
+Fresh-install order (new database, no HelpDesk tables yet):
+
+1. Run the historical DDL/seeds in chronological order (`2026-10-19` … `2026-11-26-persil-master-sync.sql`), skipping `*.rollback.sql`, `wad-reporting-demo-fixture.sql` (unless a demo environment), and `contoh_*.sql`.
+2. Run `sql/2026-11-26-rename-tables-mst-utl-trn.sql` (forward rename).
+3. Run `sql/2026-11-26-gis-edit-staging.sql`.
+4. Run `sql/2026-11-26-wad-persil-identity.sql` (optional link columns; nullable, no backfill).
+5. Deploy the Backend/Frontend commit that expects the new names.
+
+Upgrade of the existing production database (already has all historical tables and scripts applied):
+
+1. Do not rerun any historical script.
+2. Follow the deploy order above (backup → forward rename → verify counts → `2026-11-26-wad-persil-identity.sql` → deploy code → verify).
+3. Rollback is the provided rollback migration plus the previous code commits; historical rollback scripts are not a substitute. The persil-identity rollback archives non-null `persil_master_id` links into `UtlWadPersilLinkArchive` before dropping the columns, so every transaction row, its `persil` text, and its master link remain recoverable.
+
+Which scripts are actually needed, by schema condition (checked read-only on 2026-11-26):
+
+| Current schema condition | Required scripts | Do not run |
+| --- | --- | --- |
+| Empty database (fresh install) | Historical DDL/seeds chronologically → `persil-master-sync` → `rename-tables` → `gis-edit-staging` → `wad-persil-identity` | Any `*.rollback.sql`; demo/example scripts in production |
+| Production today: 25 old names; `MstPersil` and `TrnGisLayerEdit` already exist | `rename-tables` (verify row counts) → `wad-persil-identity`; skip re-creating `MstPersil`/`TrnGisLayerEdit` (idempotent scripts, but confirm they are the same objects) | Every historical script (would create duplicate legacy tables); `persil-master-sync` before rename (its `ALTER TABLE "WadObject"` fails and rolls back) |
+| Post-rename, before identity link | `wad-persil-identity` only | `persil-master-sync` (legacy `WadObject` no longer exists); rename forward/rollback again |
+| Post-identity link | No migration; deploy the matching code | `wad-persil-identity` is idempotent but unnecessary; rollback only with the archive plan below |
+
+Persil-link rollback order (only if the identity link must be removed):
+
+1. Run `sql/2026-11-26-wad-persil-identity-rollback.sql`. It copies every non-null link to `UtlWadPersilLinkArchive` inside the same transaction before dropping the columns.
+2. Deploy the previous code commit (reads `persil` text only).
+3. If the link is reintroduced later, run `sql/2026-11-26-wad-persil-identity.sql` and restore from the archive:
+   `UPDATE "TrnWadSipon" t SET persil_master_id = a."PersilMasterId" FROM "UtlWadPersilLinkArchive" a WHERE a."SourceTable"='TrnWadSipon' AND a."SourceId"=t.id AND t.persil_master_id IS NULL;`
+   (repeat for `TrnWadLahanTergenang`). Verify the count equals the archive count for each table.
+4. Do not drop `UtlWadPersilLinkArchive` until the restored counts are verified and the owner approves.
+

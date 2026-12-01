@@ -1,3 +1,6 @@
+-- [RENAME 2026-11-26] Fixture demo pra-rilis: INSERT ke "WadObject"/"WadReport".
+-- Hanya untuk lingkungan demo/uji dan hanya sebelum migration rename (nama baru:
+-- MstWadObject, TrnWadReport). Jangan dijalankan di produksi.
 -- OPT-IN: khusus database pengujian; semua objek diberi label demo, bukan data operasional.
 INSERT INTO "WadObject" ("Module", "Code", "Name", "ObjectType", "Wilayah", "Location", "IsDemo", "ReferenceValueCm", "MeasurementMethod", "VerifyDropCm", "CriticalDropCm", "AreaHa", "TargetQty", "Unit", "TargetDate")
 VALUES

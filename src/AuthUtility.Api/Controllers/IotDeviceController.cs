@@ -346,7 +346,7 @@ public class IotDeviceController(
                 C.CategoryCode,
                 C.CategoryName,
                 C.DisplayOrder
-            FROM dbo.vwLoggerDataDetail AS V
+            FROM dbo.vw_WadLoggerKalibrasi AS V
             LEFT JOIN dbo.MstSensorParameter AS SP
                 ON SP.SensorParameterID = V.SensorParameterID
             LEFT JOIN dbo.MstParameterCategory AS C
@@ -468,26 +468,16 @@ public class IotDeviceController(
                 D.RawText,
                 D.StatusData,
 
-                R.NilaiHasil,
-                R.Satuan,
-                R.StatusHasil
+                V.NilaiKalibrasi,
+                V.Satuan,
+                V.StatusKalibrasi
             FROM Headers AS H
             LEFT JOIN dbo.TrnLoggerRawDtl AS D
                 ON H.RawID = D.RawID
             LEFT JOIN dbo.MstSensorParameter AS P
                 ON D.SensorParameterID = P.SensorParameterID
-
-            OUTER APPLY
-            (
-                SELECT TOP (1)
-                    X.NilaiHasil,
-                    X.Satuan,
-                    X.StatusHasil
-                FROM dbo.TrnLoggerHasil AS X
-                WHERE X.RawDtlID = D.RawDtlID
-                  AND X.IsCurrent = 1
-                ORDER BY X.ProcessedAt DESC, X.HasilID DESC
-            ) AS R
+            LEFT JOIN dbo.vw_WadLoggerKalibrasi AS V
+                ON V.RawDtlID = D.RawDtlID
 
             ORDER BY
                 H.TanggalSensor DESC,
@@ -582,9 +572,9 @@ public class IotDeviceController(
                 D.RawText,
                 D.StatusData,
 
-                R.NilaiHasil,
-                R.Satuan,
-                R.StatusHasil
+                V.NilaiKalibrasi,
+                V.Satuan,
+                V.StatusKalibrasi
             FROM dbo.TrnLoggerRawHdr AS H
             INNER JOIN dbo.MstLogger AS L
                 ON H.LoggerID = L.LoggerID
@@ -592,17 +582,8 @@ public class IotDeviceController(
                 ON H.RawID = D.RawID
             LEFT JOIN dbo.MstSensorParameter AS P
                 ON D.SensorParameterID = P.SensorParameterID
-            OUTER APPLY
-            (
-                SELECT TOP (1)
-                    X.NilaiHasil,
-                    X.Satuan,
-                    X.StatusHasil
-                FROM dbo.TrnLoggerHasil AS X
-                WHERE X.RawDtlID = D.RawDtlID
-                  AND X.IsCurrent = 1
-                ORDER BY X.ProcessedAt DESC, X.HasilID DESC
-            ) AS R
+            LEFT JOIN dbo.vw_WadLoggerKalibrasi AS V
+                ON V.RawDtlID = D.RawDtlID
             WHERE H.LoggerID = @loggerId
               AND H.TanggalSensor >= @from
               AND H.TanggalSensor < @to

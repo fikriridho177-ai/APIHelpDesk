@@ -39,7 +39,7 @@ public static class WadDashboardService
         var latestRows = await db.WadOverflowLogs
             .FromSqlRaw("""
                 SELECT DISTINCT ON (kode_aset) *
-                FROM trx_wad_log_overflow
+                FROM "TrnWadOverflowLog"
                 ORDER BY kode_aset, tanggal_log DESC, id DESC
                 """)
             .AsNoTracking()
@@ -189,7 +189,7 @@ public static class WadDashboardService
             await using var paramCommand = connection.CreateCommand();
             paramCommand.CommandText = """
                 SELECT COUNT(DISTINCT V.SensorParameterID)
-                FROM dbo.vwLoggerDataDetail AS V
+                FROM dbo.vw_WadLoggerKalibrasi AS V
                 INNER JOIN dbo.MstLogger AS L ON L.LoggerID = V.LoggerID
                 WHERE L.Aktif = 1
                 """;

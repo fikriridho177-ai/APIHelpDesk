@@ -82,7 +82,9 @@ public class WadSubsidenPhoto
 public class WadSiponInspection
 {
     public long Id { get; set; }
+    // Kolom teks tetap disimpan untuk keterbacaan; Id tautan hanya terisi transaksi baru.
     public string Persil { get; set; } = "";
+    public long? PersilMasterId { get; set; }
     public decimal? Lintang { get; set; }
     public decimal? Bujur { get; set; }
     public DateOnly Tanggal { get; set; }
@@ -101,6 +103,7 @@ public class WadFloodedLandObservation
 {
     public long Id { get; set; }
     public string Persil { get; set; } = "";
+    public long? PersilMasterId { get; set; }
     public decimal? Lintang { get; set; }
     public decimal? Bujur { get; set; }
     public DateOnly Tanggal { get; set; }

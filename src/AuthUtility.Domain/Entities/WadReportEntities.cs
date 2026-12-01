@@ -46,6 +46,11 @@ public class WadObject
 
     public string? Location { get; set; }
 
+    // Koordinat titik (mis. hasil sync TMAT dari MyPAD); NULL bila sumber tidak punya koordinat.
+    public decimal? Latitude { get; set; }
+
+    public decimal? Longitude { get; set; }
+
     public bool IsDemo { get; set; }
 
     public string? MeasurementMethod { get; set; }

@@ -16,7 +16,6 @@ namespace AuthUtility.Api.Controllers;
 [Authorize]
 public class WadMonitoringController(
     MyKTTATestDbContext db,
-    IConfiguration configuration,
     IPermissionService permissions,
     ILogger<WadMonitoringController> logger
 ) : ControllerBase
@@ -52,11 +51,6 @@ public class WadMonitoringController(
         if (hasWilayah && source.RegionColumn is null)
             return BadRequest(new { message = $"Filter wilayah belum tersedia pada view {source.ViewName}." });
 
-        var onlineWindowMinutes = Math.Clamp(
-            configuration.GetValue<int?>("WadMonitoring:OnlineWindowMinutes") ?? 15,
-            1,
-            1440);
-
         try
         {
             var connection = db.Database.GetDbConnection();
@@ -77,7 +71,6 @@ public class WadMonitoringController(
             if (hasEndDate) AddParameter(command, "@endDate", to, DbType.Date);
             if (hasWilayah) AddParameter(command, "@wilayah", wilayah!.Trim(), DbType.String);
             if (hasPos) AddParameter(command, "@pos", pos!.Trim(), DbType.String);
-            AddParameter(command, "@onlineWindowMinutes", onlineWindowMinutes, DbType.Int32);
 
             await using var reader = await command.ExecuteReaderAsync(HttpContext.RequestAborted);
             var rows = new List<Dictionary<string, object?>>();
@@ -86,11 +79,24 @@ public class WadMonitoringController(
             {
                 var row = new Dictionary<string, object?>(reader.FieldCount, StringComparer.OrdinalIgnoreCase);
                 for (var i = 0; i < reader.FieldCount; i++)
-                    row[reader.GetName(i)] = Value(reader.GetValue(i));
+                {
+                    var name = reader.GetName(i);
+                    var value = Value(reader.GetValue(i));
+                    if (name.Equals("koordinatX", StringComparison.OrdinalIgnoreCase)
+                        || name.Equals("koordinatY", StringComparison.OrdinalIgnoreCase))
+                    {
+                        value = WadMonitoringRules.NormalizeCoordinate(value as string);
+                    }
+                    row[name] = value;
+                }
                 rows.Add(row);
             }
 
-            var online = rows.Count(row => row.TryGetValue("isOnline", out var value) && value is true);
+            // Ketiga view sumber adalah pencatatan harian tanpa heartbeat perangkat,
+            // sehingga status online tidak dapat diturunkan dari data ini.
+            int? online = rows.Any(row => row.GetValueOrDefault("isOnline") is not null)
+                ? rows.Count(row => row.GetValueOrDefault("isOnline") is true)
+                : null;
             var koordinatValid = rows.Count(row =>
                 IsFiniteNumber(row.GetValueOrDefault("koordinatX"))
                 && IsFiniteNumber(row.GetValueOrDefault("koordinatY")));

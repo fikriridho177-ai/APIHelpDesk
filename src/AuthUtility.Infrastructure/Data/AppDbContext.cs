@@ -90,6 +90,12 @@ public class AppDbContext : DbContext
     public DbSet<QcHistory> QcHistories => Set<QcHistory>();
     public DbSet<QcFormApprovalStep> QcFormApprovalSteps => Set<QcFormApprovalStep>();
     public DbSet<QcPersil> QcPersils => Set<QcPersil>();
+
+    // Master persil hasil sync satu arah SQL Server (read-only source). Lihat 2026-11-26-persil-master-sync.sql
+    public DbSet<PersilMaster> PersilMasters => Set<PersilMaster>();
+
+    // Staging edit layer WebGIS + approval (Tahap 2). Lihat 2026-11-26-gis-edit-staging.sql
+    public DbSet<GisLayerEdit> GisLayerEdits => Set<GisLayerEdit>();
     public DbSet<QcPemborong> QcPemborong => Set<QcPemborong>();
     public DbSet<QcMandor> QcMandors => Set<QcMandor>();
     public DbSet<QcJenisPupuk> QcJenisPupuk => Set<QcJenisPupuk>();
@@ -381,7 +387,7 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<LynRequestLog>(entity =>
         {
-            entity.ToTable("HistoryLynRequestLog");
+            entity.ToTable("TrnLynRequestLog");
 
             entity.HasOne(x => x.User)
                 .WithMany()
@@ -469,13 +475,13 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<SnsLog>(entity =>
         {
-            entity.ToTable("HistorySnsLog");
+            entity.ToTable("TrnSnsLog");
             entity.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId);
         });
 
         modelBuilder.Entity<IotDeviceAgent>(entity =>
         {
-            entity.ToTable("IotDeviceAgent");
+            entity.ToTable("MstIotDeviceAgent");
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => x.DeviceId).IsUnique();
             entity.Property(x => x.DeviceId).HasMaxLength(128).IsRequired();
@@ -491,7 +497,7 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<IotDeviceCredential>(entity =>
         {
-            entity.ToTable("IotDeviceCredential");
+            entity.ToTable("UtlIotDeviceCredential");
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => x.KeyPrefix).IsUnique();
             entity.Property(x => x.KeyPrefix).HasMaxLength(32).IsRequired();
@@ -505,7 +511,7 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<IotDeviceReport>(entity =>
         {
-            entity.ToTable("IotDeviceReport");
+            entity.ToTable("TrnIotDeviceReport");
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => new { x.DeviceAgentId, x.DeviceTimestamp });
             entity.HasIndex(x => new { x.DeviceAgentId, x.DeviceTimestamp, x.PayloadHash }).IsUnique();
@@ -521,7 +527,7 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<IotSensorType>(entity =>
         {
-            entity.ToTable("IotSensorType");
+            entity.ToTable("MstIotSensorType");
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => x.Code).IsUnique();
             entity.Property(x => x.Code).HasMaxLength(64).IsRequired();
@@ -536,7 +542,7 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<IotDeviceSensor>(entity =>
         {
-            entity.ToTable("IotDeviceSensor");
+            entity.ToTable("MstIotDeviceSensor");
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => new { x.DeviceAgentId, x.Label }).IsUnique();
             entity.Property(x => x.Label).HasMaxLength(128).IsRequired();
@@ -556,7 +562,7 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<IotDeviceConfiguration>(entity =>
         {
-            entity.ToTable("IotDeviceConfiguration");
+            entity.ToTable("UtlIotDeviceConfiguration");
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => x.DeviceAgentId).IsUnique();
             entity.Property(x => x.DesiredJson).HasColumnType("jsonb").IsRequired();
@@ -571,7 +577,7 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<IotFirmwarePackage>(entity =>
         {
-            entity.ToTable("IotFirmwarePackage");
+            entity.ToTable("MstIotFirmwarePackage");
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => new { x.TargetMcu, x.Version }).IsUnique();
             entity.Property(x => x.PackageName).HasMaxLength(200).IsRequired();
@@ -587,7 +593,7 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<IotOtaJob>(entity =>
         {
-            entity.ToTable("IotOtaJob");
+            entity.ToTable("TrnIotOtaJob");
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => new { x.DeviceAgentId, x.Status });
             entity.HasIndex(x => x.JobNumber).IsUnique();
@@ -608,7 +614,7 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<IotOtaEvent>(entity =>
         {
-            entity.ToTable("IotOtaEvent");
+            entity.ToTable("TrnIotOtaEvent");
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => new { x.OtaJobId, x.Sequence }).IsUnique();
             entity.Property(x => x.EventType).HasConversion<string>().HasMaxLength(32);
@@ -622,7 +628,7 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<IotActivityEvent>(entity =>
         {
-            entity.ToTable("IotActivityEvent");
+            entity.ToTable("TrnIotActivityEvent");
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => new { x.DeviceAgentId, x.OccurredAt });
             entity.Property(x => x.EventType).HasMaxLength(64).IsRequired();
@@ -708,6 +714,63 @@ public class AppDbContext : DbContext
             entity.Property(x => x.SyncedAt).HasColumnType("timestamptz");
             entity.Property(x => x.CreatedAt).HasColumnType("timestamptz");
             entity.Property(x => x.UpdatedAt).HasColumnType("timestamptz");
+        });
+
+        // PersilMaster — master persil hasil sync satu arah MyPAD/MyPADGHS/MyPADRSTM (sumber read-only)
+        modelBuilder.Entity<PersilMaster>(entity =>
+        {
+            entity.ToTable("MstPersil");
+            entity.HasKey(x => x.Id);
+            entity.HasIndex(x => new { x.Sumber, x.KodePersil }).IsUnique();
+            entity.HasIndex(x => x.KodePersil);
+            entity.HasIndex(x => new { x.Sumber, x.KodeWilayah });
+            entity.Property(x => x.Sumber).HasMaxLength(20).IsRequired();
+            entity.Property(x => x.KodePersil).HasMaxLength(50).IsRequired();
+            entity.Property(x => x.PersilId).HasMaxLength(50);
+            entity.Property(x => x.NamaPersil).HasMaxLength(200);
+            entity.Property(x => x.Komoditas).HasMaxLength(10).IsRequired();
+            entity.Property(x => x.KodeWilayah).HasMaxLength(20);
+            entity.Property(x => x.KodeAfdeling).HasMaxLength(20);
+            entity.Property(x => x.KodeDivisi).HasMaxLength(20);
+            entity.Property(x => x.JenisLahan).HasMaxLength(50);
+            entity.Property(x => x.LuasHa).HasPrecision(12, 4);
+            entity.Property(x => x.Kcb).HasMaxLength(60);
+            entity.Property(x => x.PemborongKode).HasMaxLength(20);
+            entity.Property(x => x.PemborongNama).HasMaxLength(100);
+            entity.Property(x => x.Latitude).HasPrecision(10, 6);
+            entity.Property(x => x.Longitude).HasPrecision(10, 6);
+            entity.Property(x => x.StatusLahan).HasMaxLength(30);
+            entity.Property(x => x.SyncedAt).HasColumnType("timestamptz");
+            entity.Property(x => x.CreatedAt).HasColumnType("timestamptz");
+            entity.Property(x => x.UpdatedAt).HasColumnType("timestamptz");
+        });
+
+        // GisLayerEdit — staging edit layer WebGIS dengan alur approval (helpdeskasd).
+        modelBuilder.Entity<GisLayerEdit>(entity =>
+        {
+            entity.ToTable("TrnGisLayerEdit");
+            entity.HasKey(x => x.Id);
+            entity.HasIndex(x => x.Status);
+            entity.HasIndex(x => x.LayerId);
+            entity.HasIndex(x => x.TicketId);
+            entity.HasIndex(x => x.CreatedByUserId);
+            entity.Property(x => x.LayerName).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.Operation).HasMaxLength(10).IsRequired();
+            entity.Property(x => x.TargetFeatureId).HasMaxLength(100);
+            entity.Property(x => x.FeatureGeojson).HasColumnType("jsonb");
+            entity.Property(x => x.Properties).HasColumnType("jsonb");
+            entity.Property(x => x.Status).HasMaxLength(20).IsRequired();
+            entity.Property(x => x.SubmittedByName).HasMaxLength(150);
+            entity.Property(x => x.ReviewedByName).HasMaxLength(150);
+            entity.Property(x => x.ReviewNote).HasMaxLength(1000);
+            entity.Property(x => x.PublishState).HasMaxLength(25).IsRequired();
+            entity.Property(x => x.PublishNote).HasMaxLength(500);
+            entity.Property(x => x.CreatedByName).HasMaxLength(150).IsRequired();
+            entity.Property(x => x.CreatedAt).HasColumnType("timestamptz");
+            entity.Property(x => x.UpdatedAt).HasColumnType("timestamptz");
+            entity.Property(x => x.SubmittedAt).HasColumnType("timestamptz");
+            entity.Property(x => x.ReviewedAt).HasColumnType("timestamptz");
+            entity.HasOne<LynRequest>().WithMany().HasForeignKey(x => x.TicketId).OnDelete(DeleteBehavior.SetNull);
         });
 
         // QcPemborong — master pemborong (LOCAL / SYNC)
@@ -796,7 +859,7 @@ public class AppDbContext : DbContext
         // QcNumberSeq — penomoran atomik per scope
         modelBuilder.Entity<QcNumberSeq>(entity =>
         {
-            entity.ToTable("MstQcNumberSeq");
+            entity.ToTable("UtlQcNumberSeq");
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => x.ScopeKey).IsUnique();
             entity.Property(x => x.ScopeKey).HasMaxLength(120).IsRequired();
@@ -950,7 +1013,7 @@ public class AppDbContext : DbContext
         // QcHistory — audit trail (immutable)
         modelBuilder.Entity<QcHistory>(entity =>
         {
-            entity.ToTable("HistoryQcInspection");
+            entity.ToTable("TrnQcInspectionHistory");
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => new { x.InspectionId, x.CreatedAt });
 
@@ -990,7 +1053,7 @@ public class AppDbContext : DbContext
         // WadObject — master bangunan/patok/persil/projek WAD
         modelBuilder.Entity<WadObject>(entity =>
         {
-            entity.ToTable("WadObject");
+            entity.ToTable("MstWadObject");
             entity.Property(x => x.MeasurementMethod).HasMaxLength(30);
             entity.Property(x => x.VerifyDropCm).HasPrecision(14, 3);
             entity.Property(x => x.CriticalDropCm).HasPrecision(14, 3);
@@ -1006,6 +1069,8 @@ public class AppDbContext : DbContext
             entity.Property(x => x.Location).HasMaxLength(200);
             entity.Property(x => x.ReferenceValueCm).HasPrecision(14, 3);
             entity.Property(x => x.AreaHa).HasPrecision(12, 4);
+            entity.Property(x => x.Latitude).HasPrecision(10, 6);
+            entity.Property(x => x.Longitude).HasPrecision(10, 6);
             entity.Property(x => x.PicName).HasMaxLength(150);
             entity.Property(x => x.TargetQty).HasPrecision(14, 3);
             entity.Property(x => x.Unit).HasMaxLength(30);
@@ -1015,7 +1080,7 @@ public class AppDbContext : DbContext
         // WadReport — satu laporan lapangan untuk satu objek
         modelBuilder.Entity<WadReport>(entity =>
         {
-            entity.ToTable("WadReport");
+            entity.ToTable("TrnWadReport");
             entity.HasIndex(x => new { x.CreatedByUserId, x.RequestId }).IsUnique();
             entity.Property(x => x.MeasurementMethod).HasMaxLength(30);
             entity.HasKey(x => x.Id);
@@ -1054,7 +1119,7 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<WadReportPhoto>(entity =>
         {
-            entity.ToTable("WadReportPhoto");
+            entity.ToTable("TrnWadReportPhoto");
             entity.HasIndex(x => new { x.ReportId, x.RequestId }).IsUnique();
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => x.ReportId);
@@ -1067,7 +1132,7 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<WadBuilding>(entity =>
         {
-            entity.ToTable("mst_wad_bangunan_air");
+            entity.ToTable("MstWadBangunanAir");
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => x.KodeAset).IsUnique();
             entity.HasIndex(x => new { x.Wilayah, x.SortOrder });
@@ -1090,7 +1155,7 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<WadOverflowLog>(entity =>
         {
-            entity.ToTable("trx_wad_log_overflow");
+            entity.ToTable("TrnWadOverflowLog");
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => new { x.KodeAset, x.TanggalLog });
             entity.HasIndex(x => x.RequestId).IsUnique();
@@ -1118,7 +1183,7 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<WadOverflowLogPhoto>(entity =>
         {
-            entity.ToTable("trx_wad_log_overflow_foto");
+            entity.ToTable("TrnWadOverflowLogFoto");
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => x.LogId);
             entity.Property(x => x.Id).HasColumnName("id");
@@ -1130,7 +1195,7 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<WadSubsidenObservation>(entity =>
         {
-            entity.ToTable("trx_wad_subsiden");
+            entity.ToTable("TrnWadSubsiden");
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => new { x.KodePatok, x.Periode }).IsUnique();
             entity.Property(x => x.Id).HasColumnName("id");
@@ -1151,7 +1216,7 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<WadSubsidenPhoto>(entity =>
         {
-            entity.ToTable("trx_wad_subsiden_foto");
+            entity.ToTable("TrnWadSubsidenFoto");
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => new { x.KodePatok, x.Periode });
             entity.Property(x => x.Id).HasColumnName("id");
@@ -1165,10 +1230,17 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<WadSiponInspection>(entity =>
         {
-            entity.ToTable("trx_wad_sipon");
+            entity.ToTable("TrnWadSipon");
             entity.HasKey(x => x.Id);
             entity.Property(x => x.Id).HasColumnName("id");
             entity.Property(x => x.Persil).HasColumnName("persil").HasMaxLength(80);
+            entity.Property(x => x.PersilMasterId).HasColumnName("persil_master_id");
+            entity.HasIndex(x => x.PersilMasterId);
+            entity.HasOne<PersilMaster>()
+                .WithMany()
+                .HasForeignKey(x => x.PersilMasterId)
+                .OnDelete(DeleteBehavior.Restrict)
+                .HasConstraintName("FK_TrnWadSipon_MstPersil");
             entity.Property(x => x.Lintang).HasColumnName("lintang").HasPrecision(10, 6);
             entity.Property(x => x.Bujur).HasColumnName("bujur").HasPrecision(10, 6);
             entity.Property(x => x.Tanggal).HasColumnName("tanggal");
@@ -1185,10 +1257,17 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<WadFloodedLandObservation>(entity =>
         {
-            entity.ToTable("trx_wad_lahan_tergenang");
+            entity.ToTable("TrnWadLahanTergenang");
             entity.HasKey(x => x.Id);
             entity.Property(x => x.Id).HasColumnName("id");
             entity.Property(x => x.Persil).HasColumnName("persil").HasMaxLength(80);
+            entity.Property(x => x.PersilMasterId).HasColumnName("persil_master_id");
+            entity.HasIndex(x => x.PersilMasterId);
+            entity.HasOne<PersilMaster>()
+                .WithMany()
+                .HasForeignKey(x => x.PersilMasterId)
+                .OnDelete(DeleteBehavior.Restrict)
+                .HasConstraintName("FK_TrnWadLahanTergenang_MstPersil");
             entity.Property(x => x.Lintang).HasColumnName("lintang").HasPrecision(10, 6);
             entity.Property(x => x.Bujur).HasColumnName("bujur").HasPrecision(10, 6);
             entity.Property(x => x.Tanggal).HasColumnName("tanggal");

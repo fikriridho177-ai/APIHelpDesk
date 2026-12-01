@@ -1,3 +1,6 @@
+-- [RENAME 2026-11-26] Skrip pra-rilis: dry-run/DELETE pada tabel IoT bernama lama.
+-- Jalankan HANYA sebelum sql/2026-11-26-rename-tables-mst-utl-trn.sql; setelah
+-- rename skrip ini GAGAL (relation does not exist).
 -- ============================================================
 -- Bersihkan perangkat uji/dummy IoT (wad)
 -- Target: device_id 'lk' (junk) dan 'DL-003' (DataLogger ESP32 Test 001)

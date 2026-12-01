@@ -1,3 +1,6 @@
+-- [RENAME 2026-11-26] Skrip pra-rilis: memakai "HistoryQcInspection".
+-- Jalankan HANYA sebelum sql/2026-11-26-rename-tables-mst-utl-trn.sql; setelah
+-- rename skrip ini GAGAL (nama baru: TrnQcInspectionHistory).
 -- QC Module — Fase 2: Workflow inspeksi, approval master-driven, penomoran atomik
 -- Target database : helpdeskasd (PostgreSQL). Jalankan MANUAL setelah review.
 -- Idempotent: ADD COLUMN IF NOT EXISTS, CREATE INDEX IF NOT EXISTS, constraint

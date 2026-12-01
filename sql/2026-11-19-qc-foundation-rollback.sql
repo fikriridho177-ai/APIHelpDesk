@@ -1,3 +1,5 @@
+-- [RENAME 2026-11-26] Skrip rollback pra-rilis: men-drop tabel QC bernama lama.
+-- Jangan dipakai sebagai rollback setelah rename; tabel bernama baru tidak tersentuh.
 -- QC Module — Rollback Fase 1 (fondasi & master)
 -- Target: helpdeskasd. Jalankan MANUAL dalam transaksi bila ingin bisa batal.
 -- Menghapus HANYA objek yang dibuat 2026-11-19-qc-foundation.sql.

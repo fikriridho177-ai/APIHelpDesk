@@ -1,3 +1,7 @@
+-- [RENAME 2026-11-26] Skrip pra-rilis: membuat "WadObject", "WadReport",
+-- "WadReportPhoto". Jalankan HANYA sebelum sql/2026-11-26-rename-tables-mst-utl-trn.sql;
+-- setelah rename skrip ini membuat tabel lama duplikat (nama baru: MstWadObject,
+-- TrnWadReport, TrnWadReportPhoto). Lihat deployment/README.md.
 -- Jalankan manual sebelum deploy API. Tidak menyisipkan data master atau izin.
 BEGIN;
 CREATE TABLE IF NOT EXISTS "WadObject" (

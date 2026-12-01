@@ -144,6 +144,8 @@ public sealed record WadSiponChecklistItem(int Nomor, string Label);
 public sealed record WadSiponRecordDto(
     long Id,
     string Persil,
+    decimal? Lintang,
+    decimal? Bujur,
     string Tanggal,
     string Kondisi,
     decimal? TmaInletCm,
@@ -153,7 +155,8 @@ public sealed record WadSiponRecordDto(
     string Komponen,
     string? Keterangan,
     string CreatedBy,
-    DateTime CreatedAt);
+    DateTime CreatedAt,
+    long? PersilMasterId);
 
 public sealed record WadSiponResponse(
     WadSiponTemplateDto Template,
@@ -168,6 +171,8 @@ public sealed record WadLahanTemplateDto(
 public sealed record WadLahanRecordDto(
     long Id,
     string Persil,
+    decimal? Lintang,
+    decimal? Bujur,
     string Tanggal,
     string Kondisi,
     decimal? TmatCm,
@@ -176,7 +181,8 @@ public sealed record WadLahanRecordDto(
     string? Tanggul,
     string? Keterangan,
     string CreatedBy,
-    DateTime CreatedAt);
+    DateTime CreatedAt,
+    long? PersilMasterId);
 
 public sealed record WadLahanResponse(
     WadLahanTemplateDto Template,

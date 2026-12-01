@@ -105,7 +105,7 @@ Bridge MQTT backend dan webhook memakai jalur ingest yang sama. Agar tidak ada b
 - Untuk menjadikan webhook sebagai penulis utama, kosongkan `MQTT_BROKER_URL` pada backend, lalu aktifkan rule webhook di EMQX.
 - Jangan mengaktifkan keduanya sekaligus tanpa menerima risiko duplikasi.
 
-Data tersimpan di `IotDeviceReport` (`Kind = mqtt-telemetry`) dengan `PayloadJson` bertipe `jsonb`, sehingga grafik harian/bulanan dapat membaca `temperature`, `humidity`, `water_level_cm`, dan `rainfall_mm`.
+Data tersimpan di `TrnIotDeviceReport` (`Kind = mqtt-telemetry`) dengan `PayloadJson` bertipe `jsonb`, sehingga grafik harian/bulanan dapat membaca `temperature`, `humidity`, `water_level_cm`, dan `rainfall_mm`.
 
 ### Verifikasi manual
 
@@ -116,7 +116,7 @@ curl -i -X POST https://<public-api-origin>/api/iot/webhook/emqx \
   -d '{"topic":"rsup/wad/devices/AWLCR-002/telemetry","payload":"{\"device_id\":\"AWLCR-002\",\"temperature\":29.4,\"humidity\":61,\"water_level_cm\":85.2,\"rainfall_mm\":0.28}"}'
 ```
 
-Respons yang diharapkan: `202` dengan `status: accepted` (bridge nonaktif) atau `skipped` (bridge aktif). Periksa baris baru di `IotDeviceReport` dan status perangkat menjadi `Online`.
+Respons yang diharapkan: `202` dengan `status: accepted` (bridge nonaktif) atau `skipped` (bridge aktif). Periksa baris baru di `TrnIotDeviceReport` dan status perangkat menjadi `Online`.
 
 ## 3. Profil perangkat `AWLCR_ESP32`
 

@@ -141,6 +141,11 @@ builder.Services.AddScoped<QcPersilSyncService>();
 builder.Services.AddHostedService<QcPersilSyncHostedService>();
 // Peta GIS: pembaca read-only database PostGIS WebGIS (ConnectionStrings:WebGis).
 builder.Services.AddSingleton<AuthUtility.Api.WebGis.WebGisReader>();
+// Tahap 1: sync satu arah master persil + titik TMAT dari SQL Server (hanya SELECT) ke PostgreSQL.
+builder.Services.AddScoped<AuthUtility.Api.Gis.IPersilMasterSourceReader, AuthUtility.Api.Gis.SqlPersilMasterSourceReader>();
+builder.Services.AddScoped<AuthUtility.Api.Gis.PersilMasterSyncService>();
+builder.Services.AddHostedService<AuthUtility.Api.Gis.PersilMasterSyncHostedService>();
+builder.Services.AddSingleton<AuthUtility.Api.Gis.GisWebGisPublisher>();
 
 // Database MyKTTATest (SQL Server) - hanya dibaca, data sensor ECS Monitoring (akses WAD)
 builder.Services.AddDbContext<MyKTTATestDbContext>(options =>

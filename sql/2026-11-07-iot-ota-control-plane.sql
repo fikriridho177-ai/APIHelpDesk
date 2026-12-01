@@ -1,3 +1,7 @@
+-- [RENAME 2026-11-26] Skrip pra-rilis: membuat tabel IoT dengan nama lama
+-- (IotDeviceAgent, IotDeviceCredential, IotOtaJob, dst.). Jalankan HANYA sebelum
+-- sql/2026-11-26-rename-tables-mst-utl-trn.sql. Setelah rename, skrip ini akan
+-- membuat tabel lama duplikat yang kosong. Lihat deployment/README.md.
 -- IoT control-plane schema for device authentication, configuration, telemetry, and HTTPS OTA.
 -- This script is idempotent and targets the PostgreSQL application database.
 

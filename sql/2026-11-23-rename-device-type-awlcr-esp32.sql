@@ -1,3 +1,6 @@
+-- [RENAME 2026-11-26] Skrip pra-rilis: UPDATE pada "IotDeviceAgent".
+-- Jalankan HANYA sebelum sql/2026-11-26-rename-tables-mst-utl-trn.sql; setelah
+-- rename skrip ini GAGAL (nama baru: MstIotDeviceAgent).
 -- ============================================================
 -- Ganti label tipe perangkat ESP32 dari DATALOGGER ke AWLCR_ESP32
 --

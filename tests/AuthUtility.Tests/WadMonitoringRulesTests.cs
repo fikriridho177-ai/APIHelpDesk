@@ -55,4 +55,59 @@ public sealed class WadMonitoringRulesTests
 
         Assert.Contains("wilayah", error.Message, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public void BuildQuery_ReadsTmakRegionFromMasterJoin()
+    {
+        Assert.True(WadMonitoringRules.TryGetSource("tmak", out var source));
+
+        var sql = WadMonitoringRules.BuildQuery(
+            source,
+            hasStartDate: false,
+            hasEndDate: false,
+            hasWilayah: true,
+            hasPos: false,
+            isLatestOnly: true);
+
+        Assert.Contains("LEFT JOIN dbo.tblMstTmak AS M ON M.KodeBlok = v.KodeBlok", sql);
+        Assert.Contains("M.KodeWilayah AS wilayah", sql);
+        Assert.Contains("M.KodeWilayah = @wilayah", sql);
+    }
+
+    [Fact]
+    public void BuildQuery_DoesNotClaimOnlineStatusForDailyViews()
+    {
+        Assert.True(WadMonitoringRules.TryGetSource("tmat", out var source));
+
+        var sql = WadMonitoringRules.BuildQuery(
+            source,
+            hasStartDate: false,
+            hasEndDate: false,
+            hasWilayah: false,
+            hasPos: false);
+
+        Assert.Contains("CAST(NULL AS bit) AS isOnline", sql);
+        Assert.DoesNotContain("SYSDATETIME", sql);
+    }
+
+    [Theory]
+    [InlineData("103,479595", "103.479595")]
+    [InlineData(" 0,358336 ", "0.358336")]
+    [InlineData("103.422138", "103.422138")]
+    [InlineData("-1,5", "-1.5")]
+    public void NormalizeCoordinate_AcceptsCommaOrDotDecimals(string raw, string expected)
+    {
+        Assert.Equal(expected, WadMonitoringRules.NormalizeCoordinate(raw));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("tidak ada")]
+    [InlineData("103,47,95")]
+    public void NormalizeCoordinate_RejectsInvalidValues(string? raw)
+    {
+        Assert.Null(WadMonitoringRules.NormalizeCoordinate(raw));
+    }
 }

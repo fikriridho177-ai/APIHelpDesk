@@ -134,6 +134,9 @@ public class WadReportsController(
     [HttpGet("reports/{id:long}")]
     public async Task<IActionResult> GetReport(long id, CancellationToken ct)
     {
+        // Cek hak modul lebih dulu agar pengguna tanpa akses tidak bisa menebak ID laporan
+        // lewat perbedaan 404/403. Modul spesifik tetap diperiksa setelah baris dimuat.
+        if (!await HasAnyReportPermission(MenuPermission.Read)) return Forbid();
         var report = await db.WadReports.AsNoTracking()
             .Include(x => x.Object)
             .Include(x => x.Photos)
@@ -188,6 +191,7 @@ public class WadReportsController(
     [HttpPut("reports/{id:long}")]
     public async Task<IActionResult> UpdateReport(long id, [FromBody] WadReportInput input, CancellationToken ct)
     {
+        if (!await HasAnyReportPermission(MenuPermission.Update)) return Forbid();
         var report = await db.WadReports
             .Include(x => x.Object)
             .Include(x => x.Photos)
@@ -352,6 +356,8 @@ public class WadReportsController(
     public async Task<IActionResult> UploadPhoto(
         long id, IFormFile file, [FromForm] string? keterangan, [FromForm] string? phase, [FromForm] Guid requestId, CancellationToken ct)
     {
+        if (!await HasAnyReportPermission(MenuPermission.Create) && !await HasAnyReportPermission(MenuPermission.Update))
+            return Forbid();
         if (file == null) return BadRequest(new { message = "Pilih berkas foto." });
         if (requestId == Guid.Empty) return BadRequest(new { message = "RequestId foto wajib diisi." });
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
@@ -435,6 +441,7 @@ public class WadReportsController(
     [HttpDelete("reports/{id:long}/photos/{photoId:long}")]
     public async Task<IActionResult> DeletePhoto(long id, long photoId, CancellationToken ct)
     {
+        if (!await HasAnyReportPermission(MenuPermission.Update)) return Forbid();
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock({id})", ct);
         var report = await db.WadReports.FirstOrDefaultAsync(x => x.Id == id, ct);
@@ -465,6 +472,7 @@ public class WadReportsController(
     [HttpGet("photos/{photoId:long}")]
     public async Task<IActionResult> GetPhoto(long photoId, CancellationToken ct)
     {
+        if (!await HasAnyReportPermission(MenuPermission.Read)) return Forbid();
         var photo = await db.WadReportPhotos.AsNoTracking()
             .Include(x => x.Report)
             .FirstOrDefaultAsync(x => x.Id == photoId, ct);
@@ -495,6 +503,20 @@ public class WadReportsController(
         WadReportModule.Project => "WAD_ECS_PROJEK",
         _ => "WAD_ECS_STASIUN"
     };
+
+    // Pemeriksaan awal endpoint per-ID: modul laporan baru diketahui setelah baris dibaca,
+    // jadi tolak lebih dulu bila pengguna tidak punya hak itu pada modul laporan mana pun.
+    private static readonly string[] ReportMenuCodes =
+    {
+        "WAD_ECS_PENGAMATAN_AIR", "WAD_ECS_SUBSIDEN_GAMBUT", "WAD_ECS_LAHAN_TERGENANG", "WAD_ECS_PROJEK"
+    };
+
+    private async Task<bool> HasAnyReportPermission(MenuPermission permission)
+    {
+        foreach (var menuCode in ReportMenuCodes)
+            if (await HasPermission(menuCode, permission)) return true;
+        return false;
+    }
 
     private static string? NormalizeModule(string module)
     {

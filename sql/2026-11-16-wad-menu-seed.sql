@@ -54,7 +54,8 @@ CROSS JOIN (VALUES
     ('WAD_ECS_PETA',              'Peta Pemantauan WAD',          '/ecs/peta',                  'map',             'Peta titik logger IoT, pengamatan manual, dan data lapangan berkoordinat.', 8),
     ('WAD_ECS_CURAH_HUJAN',       'Curah Hujan',                  '/ecs/curahhujan',            'cloud-rain',      'Data curah hujan.',                                                9),
     ('WAD_ECS_TMAK',              'Tinggi Muka Air Kanal (TMAK)', '/ecs/tmak',                  'waves',           'Tinggi muka air kanal.',                                          10),
-    ('WAD_ECS_KELEMBAPAN',        'Kelembaban Tanah',             '/ecs/kelembapan',            'sprout',          'Kelembaban tanah.',                                               11)
+    ('WAD_ECS_KELEMBAPAN',        'Kelembaban Tanah',             '/ecs/kelembapan',            'sprout',          'Kelembaban tanah.',                                               11),
+    ('WAD_ECS_KALIBRASI',         'Kalibrasi Logger',             '/ecs/kalibrasi',             'settings',        'Kelola SCALE, OFFSET, dan TIP_FACTOR per periode bulanan; berlaku otomatis saat data dibaca.', 12)
 ) AS x("Code", "Name", "Route", "Icon", "Description", "SortOrder")
 WHERE parent."Code" = 'WAD'
   AND NOT EXISTS (SELECT 1 FROM "UtlMenu" m WHERE m."Code" = x."Code");
@@ -93,5 +94,6 @@ COMMIT;
 --   SELECT "Route", COUNT(*) FROM "UtlMenu"
 --   WHERE "Active" AND "Route" IN ('/ecs', '/ecs/stasiun-monitoring', '/ecs/monitoring-perangkat',
 --     '/ecs/device-management', '/ecs/monitor-curahhujan', '/ecs/data-historis',
---     '/ecs/kalender-curah-hujan', '/ecs/peta', '/ecs/curahhujan', '/ecs/tmak', '/ecs/kelembapan')
+--     '/ecs/kalender-curah-hujan', '/ecs/peta', '/ecs/curahhujan', '/ecs/tmak', '/ecs/kelembapan',
+--     '/ecs/kalibrasi')
 --   GROUP BY "Route" HAVING COUNT(*) > 1;

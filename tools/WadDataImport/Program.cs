@@ -94,7 +94,7 @@ static async Task ExecuteFileAsync(NpgsqlConnection connection, string path)
 static async Task UpsertMastersAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, List<Master> masters)
 {
     const string sql = """
-        INSERT INTO mst_wad_bangunan_air
+        INSERT INTO "MstWadBangunanAir"
             (kode_aset, wilayah, kanal, nama_bangunan, ukuran_dimensi, jumlah_papan, jenis_bangunan,
              ref_tmak_lokasi, ref_tpmat_lokasi, aktif, kondisi_terakhir, sort_order)
         VALUES
@@ -151,7 +151,7 @@ static async Task UpsertMastersAsync(NpgsqlConnection connection, NpgsqlTransact
 static async Task UpsertLogsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, List<LogRow> logs)
 {
     const string sql = """
-        INSERT INTO trx_wad_log_overflow
+        INSERT INTO "TrnWadOverflowLog"
             (kode_aset, minggu, tanggal_log, status_operasi, detail_bukaan, kondisi_fisik, petugas_nama, pemeriksa_nama)
         VALUES
             (@kode_aset, @minggu, @tanggal_log, @status_operasi, @detail_bukaan, @kondisi_fisik, @petugas_nama, @pemeriksa_nama)
@@ -194,7 +194,7 @@ static async Task UpsertSubsidenAsync(
     List<SubsidenObservation> observations)
 {
     const string sql = """
-        INSERT INTO trx_wad_subsiden
+        INSERT INTO "TrnWadSubsiden"
             (kode_patok, lintang_raw, lintang, bujur_raw, bujur, wilayah, blok, tahun_tanam,
              kedalaman_gambut, periode, periode_label, nilai_cm)
         VALUES
@@ -257,23 +257,23 @@ static async Task<object> VerifyAsync(NpgsqlConnection connection, bool expectPh
         return (long)(await command.ExecuteScalarAsync() ?? 0L);
     }
 
-    var masters = await Scalar("SELECT count(*) FROM mst_wad_bangunan_air");
-    var active = await Scalar("SELECT count(*) FROM mst_wad_bangunan_air WHERE aktif");
-    var logs = await Scalar("SELECT count(*) FROM trx_wad_log_overflow");
-    var subsiden = await Scalar("SELECT count(*) FROM trx_wad_subsiden");
-    var overflowPhotos = await Scalar("SELECT count(*) FROM trx_wad_log_overflow_foto WHERE file_url LIKE 'overflow/import/%'");
-    var subsidenPhotos = await Scalar("SELECT count(*) FROM trx_wad_subsiden_foto");
+    var masters = await Scalar("SELECT count(*) FROM \"MstWadBangunanAir\"");
+    var active = await Scalar("SELECT count(*) FROM \"MstWadBangunanAir\" WHERE aktif");
+    var logs = await Scalar("SELECT count(*) FROM \"TrnWadOverflowLog\"");
+    var subsiden = await Scalar("SELECT count(*) FROM \"TrnWadSubsiden\"");
+    var overflowPhotos = await Scalar("SELECT count(*) FROM \"TrnWadOverflowLogFoto\" WHERE file_url LIKE 'overflow/import/%'");
+    var subsidenPhotos = await Scalar("SELECT count(*) FROM \"TrnWadSubsidenFoto\"");
     var attention = await Scalar("""
         SELECT count(*) FROM (
             SELECT DISTINCT ON (kode_aset) kode_aset, kondisi_fisik
-            FROM trx_wad_log_overflow
+            FROM "TrnWadOverflowLog"
             ORDER BY kode_aset, tanggal_log DESC, id DESC
         ) latest
         WHERE kondisi_fisik IN (
             'Rusak Parah', 'Kurang baik', 'Dalam tahap perbaikan',
             'Kebocoran semakin besar', 'Longsor tanah samping dan jebol dinding overflow')
         """);
-    var latestDate = await Scalar("SELECT count(*) FROM (SELECT max(tanggal_log) FROM trx_wad_log_overflow) x");
+    var latestDate = await Scalar("SELECT count(*) FROM (SELECT max(tanggal_log) FROM \"TrnWadOverflowLog\") x");
 
     if (masters != 17) throw new InvalidOperationException($"Master bangunan {masters}, harus 17 (16 aktif + KM 00).");
     if (active != 16) throw new InvalidOperationException($"Bangunan aktif {active}, harus 16.");
@@ -482,10 +482,10 @@ static class WadPhotoImport
         string keterangan)
     {
         const string sql = """
-            INSERT INTO trx_wad_log_overflow_foto (log_id, file_url, keterangan)
+            INSERT INTO "TrnWadOverflowLogFoto" (log_id, file_url, keterangan)
             SELECT @log_id, @file_url, @keterangan
             WHERE NOT EXISTS (
-                SELECT 1 FROM trx_wad_log_overflow_foto
+                SELECT 1 FROM "TrnWadOverflowLogFoto"
                 WHERE log_id = @log_id AND file_url = @file_url)
             """;
         await using var command = new NpgsqlCommand(sql, connection, transaction);
@@ -504,10 +504,10 @@ static class WadPhotoImport
         string keterangan)
     {
         const string sql = """
-            INSERT INTO trx_wad_subsiden_foto (kode_patok, periode, file_url, keterangan, sort_order)
+            INSERT INTO "TrnWadSubsidenFoto" (kode_patok, periode, file_url, keterangan, sort_order)
             SELECT @kode_patok, @periode, @file_url, @keterangan, 0
             WHERE NOT EXISTS (
-                SELECT 1 FROM trx_wad_subsiden_foto
+                SELECT 1 FROM "TrnWadSubsidenFoto"
                 WHERE kode_patok = @kode_patok AND periode = @periode AND sort_order = 0)
             """;
         await using var command = new NpgsqlCommand(sql, connection, transaction);
@@ -524,7 +524,7 @@ static class WadPhotoImport
     {
         const string sql = """
             SELECT kode_aset, nama_bangunan
-            FROM mst_wad_bangunan_air
+            FROM "MstWadBangunanAir"
             WHERE aktif
             ORDER BY sort_order, kode_aset
             """;
@@ -541,7 +541,7 @@ static class WadPhotoImport
     {
         const string sql = """
             SELECT DISTINCT ON (kode_aset, minggu) kode_aset, minggu, id
-            FROM trx_wad_log_overflow
+            FROM "TrnWadOverflowLog"
             ORDER BY kode_aset, minggu, tanggal_log DESC, id DESC
             """;
         await using var command = new NpgsqlCommand(sql, connection, transaction);

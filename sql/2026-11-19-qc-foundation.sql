@@ -1,3 +1,6 @@
+-- [RENAME 2026-11-26] Skrip pra-rilis: membuat "MstQcNumberSeq".
+-- Jalankan HANYA sebelum sql/2026-11-26-rename-tables-mst-utl-trn.sql; setelah
+-- rename skrip ini membuat duplikat "MstQcNumberSeq" (nama baru: UtlQcNumberSeq).
 -- QC Module — Fase 1: Fondasi & Master
 -- Target database : helpdeskasd (PostgreSQL). Jalankan MANUAL setelah review.
 -- Idempotent: ADD COLUMN IF NOT EXISTS, CREATE TABLE/INDEX IF NOT EXISTS,

@@ -1,0 +1,368 @@
+using System.Security.Claims;
+using System.Text.Json;
+using AuthUtility.Api.Gis;
+using AuthUtility.Api.WebGis;
+using AuthUtility.Application.Interfaces;
+using AuthUtility.Domain.Entities;
+using AuthUtility.Infrastructure.Data;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace AuthUtility.Api.Controllers;
+
+// CRUD + approval edit layer WebGIS (Tahap 2). Semua state edit disimpan di
+// PostgreSQL helpdeskasd (TrnGisLayerEdit); publish fisik ke WebGIS hanya saat
+// disetujui dan hanya bila WebGisWrite terkonfigurasi.
+[ApiController]
+[Route("api/gis/edit")]
+[Authorize]
+public partial class GisEditController(
+    AppDbContext db,
+    WebGisReader webGis,
+    GisWebGisPublisher publisher,
+    IPermissionService permissions) : ControllerBase
+{
+    private const string GisMenu = "GIS_PETA";
+
+    public record EditInput(
+        string? LayerId, string? LayerName, string? Operation,
+        string? TargetFeatureId, JsonElement? FeatureGeojson, JsonElement? Properties, long? TicketId);
+
+    public record ReviewInput(string? Decision, string? Note);
+
+    private int CurrentUserId => int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+    private string CurrentName => User.FindFirstValue(ClaimTypes.Name) ?? CurrentUserId.ToString();
+
+    // Katalog layer vektor WebGIS yang boleh dipilih editor.
+    [HttpGet("layers")]
+    public async Task<IActionResult> Layers(CancellationToken ct)
+    {
+        if (!await CanEditAsync()) return Forbid();
+        if (!webGis.Configured) return Ok(new { configured = false, items = Array.Empty<object>() });
+
+        var layers = await webGis.ListLayersAsync(ct);
+        var items = layers
+            .Where(l => l["layerType"]?.GetValue<string>() == "VECTOR")
+            .Select(l => new
+            {
+                id = l["id"]?.GetValue<string>(),
+                name = l["name"]?.GetValue<string>(),
+                geometryType = l["geometryType"]?.GetValue<string>(),
+                featureCount = l["featureCount"]?.GetValue<long>() ?? 0,
+            })
+            .ToList();
+        return Ok(new { configured = true, items });
+    }
+
+    [HttpGet]
+    public async Task<IActionResult> List(
+        [FromQuery] string? status, [FromQuery] Guid? layerId, [FromQuery] long? ticketId,
+        [FromQuery] bool mine = false, CancellationToken ct = default)
+    {
+        if (!await CanEditAsync()) return Forbid();
+
+        var query = db.GisLayerEdits.AsNoTracking();
+        // Cakupan baca: pemeriksa tim GIS melihat semua; pengguna lain hanya entri miliknya.
+        // Antrean pemeriksaan dan riwayat orang lain tidak dibuka untuk pemilik izin Read saja.
+        if (mine || !await CanReviewAsync())
+            query = query.Where(x => x.CreatedByUserId == CurrentUserId);
+
+        if (!string.IsNullOrWhiteSpace(status)) query = query.Where(x => x.Status == status.Trim().ToUpperInvariant());
+        if (layerId.HasValue) query = query.Where(x => x.LayerId == layerId.Value);
+        if (ticketId.HasValue) query = query.Where(x => x.TicketId == ticketId.Value);
+
+        var items = await query.OrderByDescending(x => x.Id)
+            .Take(200)
+            .Select(x => new
+            {
+                x.Id, x.TicketId, x.LayerId, x.LayerName, x.Operation, x.TargetFeatureId,
+                x.Status, x.PublishState, x.PublishNote, x.ReviewNote,
+                submittedByName = x.SubmittedByName, x.SubmittedAt,
+                reviewedByName = x.ReviewedByName, x.ReviewedAt,
+                x.CreatedByUserId, x.CreatedByName, x.CreatedAt, x.UpdatedAt,
+            })
+            .ToListAsync(ct);
+        return Ok(new { items });
+    }
+
+    [HttpGet("{id:long}")]
+    public async Task<IActionResult> Detail(long id, CancellationToken ct)
+    {
+        if (!await CanEditAsync()) return Forbid();
+        var row = await db.GisLayerEdits.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (row == null) return NotFound();
+        if (row.CreatedByUserId != CurrentUserId && !await CanReviewAsync())
+            return Forbid();
+
+        return Ok(new
+        {
+            id = row.Id, row.TicketId, layerId = row.LayerId.ToString(), row.LayerName, row.Operation,
+            row.TargetFeatureId,
+            featureGeojson = ParseOrText(row.FeatureGeojson), properties = ParseOrText(row.Properties),
+            row.Status, row.PublishState, row.PublishNote, row.ReviewNote,
+            row.SubmittedByName, row.SubmittedAt, row.ReviewedByName, row.ReviewedAt,
+            row.CreatedByUserId, row.CreatedByName, row.CreatedAt, row.UpdatedAt,
+        });
+    }
+
+    // Buat draft baru. Boleh tanpa tiket; tiket GIS wajib link saat submit.
+    [HttpPost]
+    public async Task<IActionResult> Create([FromBody] EditInput input, CancellationToken ct)
+    {
+        if (!await CanCreateAsync()) return Forbid();
+        if (!Guid.TryParse(input.LayerId, out var layerId)) return BadRequest(new { message = "layerId wajib (uuid layer WebGIS)." });
+
+        var operation = (input.Operation ?? "").Trim().ToUpperInvariant();
+        if (operation is not ("CREATE" or "UPDATE" or "DELETE"))
+            return BadRequest(new { message = "operation harus CREATE, UPDATE, atau DELETE." });
+
+        var geojson = GeojsonText(input.FeatureGeojson);
+        if (operation != "DELETE" && geojson == null)
+            return BadRequest(new { message = "featureGeojson wajib untuk CREATE/UPDATE." });
+        if (operation != "CREATE" && string.IsNullOrWhiteSpace(input.TargetFeatureId))
+            return BadRequest(new { message = "targetFeatureId wajib untuk UPDATE/DELETE." });
+
+        var now = DateTime.UtcNow;
+        var row = new GisLayerEdit
+        {
+            LayerId = layerId,
+            LayerName = TrimOr(input.LayerName, 200) ?? "Layer",
+            Operation = operation,
+            TargetFeatureId = TrimOr(input.TargetFeatureId, 100),
+            FeatureGeojson = geojson,
+            Properties = input.Properties is { } p ? p.GetRawText() : null,
+            Status = GisEditStatus.Draf,
+            TicketId = input.TicketId,
+            CreatedByUserId = CurrentUserId,
+            CreatedByName = CurrentName,
+            CreatedAt = now,
+        };
+        if (row.TicketId.HasValue && !await TicketIsGisAsync(row.TicketId.Value, ct))
+            return BadRequest(new { message = "Tiket terkait bukan tiket layanan GIS." });
+
+        db.GisLayerEdits.Add(row);
+        await db.SaveChangesAsync(ct);
+        return Ok(new { id = row.Id });
+    }
+
+    // Edit draft / draft yang perlu perbaikan. Setelah submit atau publish tidak bisa diubah.
+    [HttpPut("{id:long}")]
+    public async Task<IActionResult> Update(long id, [FromBody] EditInput input, CancellationToken ct)
+    {
+        if (!await CanModifyAsync()) return Forbid();
+        var row = await db.GisLayerEdits.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (row == null) return NotFound();
+        if (!IsOwner(row) && !await permissions.IsSuperAdminAsync(User)) return Forbid();
+        if (!GisEditStatus.IsDraftable(row.Status))
+            return BadRequest(new { message = $"Edit berstatus {row.Status} tidak bisa diubah." });
+
+        if (!string.IsNullOrWhiteSpace(input.Operation))
+        {
+            var operation = input.Operation.Trim().ToUpperInvariant();
+            if (operation is not ("CREATE" or "UPDATE" or "DELETE"))
+                return BadRequest(new { message = "operation harus CREATE, UPDATE, atau DELETE." });
+            row.Operation = operation;
+        }
+        if (input.FeatureGeojson is { } geo)
+        {
+            var text = GeojsonText(geo) ?? geo.GetRawText();
+            row.FeatureGeojson = text;
+        }
+        if (input.Properties is { } props) row.Properties = props.GetRawText();
+        if (input.TargetFeatureId != null) row.TargetFeatureId = TrimOr(input.TargetFeatureId, 100);
+        if (input.LayerName != null) row.LayerName = TrimOr(input.LayerName, 200) ?? row.LayerName;
+        if (input.TicketId.HasValue)
+        {
+            if (!await TicketIsGisAsync(input.TicketId.Value, ct))
+                return BadRequest(new { message = "Tiket terkait bukan tiket layanan GIS." });
+            row.TicketId = input.TicketId;
+        }
+
+        if (row.Operation != "CREATE" && string.IsNullOrWhiteSpace(row.TargetFeatureId))
+            return BadRequest(new { message = "targetFeatureId wajib untuk UPDATE/DELETE." });
+        if (row.Operation != "DELETE" && string.IsNullOrWhiteSpace(row.FeatureGeojson))
+            return BadRequest(new { message = "featureGeojson wajib untuk CREATE/UPDATE." });
+
+        row.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+        return Ok(new { id = row.Id });
+    }
+
+    // DRAF/PERLU_PERBAIKAN -> MENUNGGU_PERIKSA. Wajib terhubung tiket layanan GIS.
+    [HttpPost("{id:long}/submit")]
+    public async Task<IActionResult> Submit(long id, [FromQuery] long? ticketId, CancellationToken ct)
+    {
+        if (!await CanModifyAsync()) return Forbid();
+        var row = await db.GisLayerEdits.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (row == null) return NotFound();
+        if (!IsOwner(row) && !await permissions.IsSuperAdminAsync(User)) return Forbid();
+        if (!GisEditStatus.IsDraftable(row.Status))
+            return BadRequest(new { message = $"Hanya draft yang bisa disubmit (status: {row.Status})." });
+
+        var link = ticketId ?? row.TicketId;
+        if (!link.HasValue) return BadRequest(new { message = "Submit wajib menyertakan tiket layanan GIS." });
+        if (!await TicketIsGisAsync(link.Value, ct))
+            return BadRequest(new { message = "Tiket terkait bukan tiket layanan GIS." });
+
+        var now = DateTime.UtcNow;
+        row.TicketId = link;
+        row.Status = GisEditStatus.MenungguPeriksa;
+        row.SubmittedByUserId = CurrentUserId;
+        row.SubmittedByName = CurrentName;
+        row.SubmittedAt = now;
+        row.UpdatedAt = now;
+        await db.SaveChangesAsync(ct);
+        return Ok(new { id = row.Id, status = row.Status });
+    }
+
+    // Tim GIS: APPROVE -> DIPUBLIKASIKAN (+publish bila WebGisWrite aktif); REJECT -> PERLU_PERBAIKAN.
+    [HttpPost("{id:long}/review")]
+    public async Task<IActionResult> Review(long id, [FromBody] ReviewInput input, CancellationToken ct)
+    {
+        if (!await CanReviewAsync()) return Forbid();
+        var row = await db.GisLayerEdits.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (row == null) return NotFound();
+        if (row.Status != GisEditStatus.MenungguPeriksa)
+            return BadRequest(new { message = $"Hanya antrean MENUNGGU_PERIKSA yang bisa direview (status: {row.Status})." });
+
+        var decision = (input.Decision ?? "").Trim().ToUpperInvariant();
+        var now = DateTime.UtcNow;
+        row.ReviewedByUserId = CurrentUserId;
+        row.ReviewedByName = CurrentName;
+        row.ReviewedAt = now;
+        row.ReviewNote = TrimOr(input.Note, 1000);
+        row.UpdatedAt = now;
+
+        if (decision == "REJECT")
+        {
+            row.Status = GisEditStatus.PerluPerbaikan;
+            await db.SaveChangesAsync(ct);
+            return Ok(new { id = row.Id, status = row.Status, publishState = row.PublishState });
+        }
+        if (decision != "APPROVE")
+            return BadRequest(new { message = "decision harus APPROVE atau REJECT." });
+
+        row.Status = GisEditStatus.Dipublikasikan;
+
+        var outcome = await publisher.ApplyAsync(row.LayerId, row.Operation, row.TargetFeatureId,
+            row.FeatureGeojson, row.Properties, row.Id, ct);
+        row.PublishState = outcome.State;
+        row.PublishNote = outcome.State == "PUBLISHED" ? null : outcome.Note;
+        if (outcome.Published && outcome.Note != null) row.TargetFeatureId = outcome.Note;
+        await db.SaveChangesAsync(ct);
+        return Ok(new { id = row.Id, status = row.Status, publishState = row.PublishState, publishNote = row.PublishNote });
+    }
+
+    // Ulangi publish yang FAILED/MENUNGGU_WEBGIS untuk edit yang sudah disetujui.
+    [HttpPost("{id:long}/publish")]
+    public async Task<IActionResult> Publish(long id, CancellationToken ct)
+    {
+        if (!await CanReviewAsync()) return Forbid();
+        var row = await db.GisLayerEdits.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (row == null) return NotFound();
+        if (row.Status != GisEditStatus.Dipublikasikan || row.PublishState == "PUBLISHED")
+            return BadRequest(new { message = "Hanya edit DIPUBLIKASIKAN dengan publishState PUBLISHED-lost yang bisa dipasang ulang." });
+
+        var outcome = await publisher.ApplyAsync(row.LayerId, row.Operation, row.TargetFeatureId,
+            row.FeatureGeojson, row.Properties, row.Id, ct);
+        row.PublishState = outcome.State;
+        row.PublishNote = outcome.State == "PUBLISHED" ? null : outcome.Note;
+        if (outcome.Published && outcome.Note != null) row.TargetFeatureId = outcome.Note;
+        row.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+        return Ok(new { id = row.Id, publishState = row.PublishState, publishNote = row.PublishNote });
+    }
+
+    [HttpDelete("{id:long}")]
+    public async Task<IActionResult> Delete(long id, CancellationToken ct)
+    {
+        if (!await CanModifyAsync()) return Forbid();
+        var row = await db.GisLayerEdits.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (row == null) return NotFound();
+
+        var reviewer = await CanReviewAsync();
+        if (!reviewer)
+        {
+            if (!IsOwner(row)) return Forbid();
+            if (!GisEditStatus.IsDraftable(row.Status))
+                return BadRequest(new { message = "Edit yang sudah disubmit hanya bisa dibatalkan tim GIS." });
+        }
+
+        db.GisLayerEdits.Remove(row);
+        await db.SaveChangesAsync(ct);
+        return Ok(new { deleted = row.Id });
+    }
+
+    /* ================= helpers ================= */
+
+    private bool IsOwner(GisLayerEdit row) => row.CreatedByUserId == CurrentUserId;
+
+    // Baca peta/katalog layer dan detail milik sendiri = Read pada GIS_PETA.
+    private Task<bool> CanEditAsync() => permissions.HasPermissionAsync(User, GisMenu, MenuPermission.Read);
+
+    // Membuat draft baru butuh izin Create; tanpa itu Read hanya untuk melihat.
+    private async Task<bool> CanCreateAsync() =>
+        await permissions.IsSuperAdminAsync(User)
+        || await permissions.HasPermissionAsync(User, GisMenu, MenuPermission.Create);
+
+    // Mengubah/menghapus draft milik sendiri butuh Create atau Update.
+    private async Task<bool> CanModifyAsync() =>
+        await permissions.IsSuperAdminAsync(User)
+        || await permissions.HasPermissionAsync(User, GisMenu, MenuPermission.Create)
+        || await permissions.HasPermissionAsync(User, GisMenu, MenuPermission.Update);
+
+    // Akses reviewer = tim GIS: izin pemeriksa (Update/Approve) atau super admin.
+    private async Task<bool> CanReviewAsync() =>
+        await permissions.IsSuperAdminAsync(User)
+        || await permissions.HasPermissionAsync(User, GisMenu, MenuPermission.Update)
+        || await permissions.HasPermissionAsync(User, GisMenu, MenuPermission.Approve);
+
+    // Tiket harus pengajuan layanan GIS (menu divisi LYN_GIS) dan belum tertutup.
+    private async Task<bool> TicketIsGisAsync(long ticketId, CancellationToken ct)
+    {
+        var ticket = await db.LynRequests.AsNoTracking()
+            .Where(r => r.Id == ticketId && !LynStatus.Closed.Contains(r.Status))
+            .Select(r => new { r.MenuId, RequestMenuCode = r.Menu!.Code })
+            .FirstOrDefaultAsync(ct);
+        if (ticket == null) return false;
+        if (ticket.RequestMenuCode.StartsWith("LYN_GIS", StringComparison.OrdinalIgnoreCase)) return true;
+
+        // jenis permintaan GIS: division menu tiket = LYN_GIS
+        var divisionCode = await db.Menus.AsNoTracking()
+            .Where(m => m.Id == ticket.MenuId)
+            .Select(m => m.Parent != null ? m.Parent.Code : m.Code)
+            .FirstOrDefaultAsync(ct);
+        return string.Equals(divisionCode, "LYN_GIS", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static object? ParseOrText(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            return doc.RootElement.Clone();
+        }
+        catch (JsonException) { return json; }
+    }
+
+    // Validasi GeoJSON: harus objek Polygon/Point/dsb dengan tipe+coordinates.
+    private static string? GeojsonText(JsonElement? element)
+    {
+        if (element is not { } el || el.ValueKind != JsonValueKind.Object) return null;
+        if (!el.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String) return null;
+        var typeName = type.GetString();
+        if (typeName is not ("Point" or "MultiPoint" or "LineString" or "MultiLineString" or "Polygon" or "MultiPolygon" or "GeometryCollection"))
+            return null;
+        if (typeName != "GeometryCollection" && !el.TryGetProperty("coordinates", out _)) return null;
+        return el.GetRawText();
+    }
+
+    private static string? TrimOr(string? value, int max)
+    {
+        var s = value?.Trim();
+        if (string.IsNullOrEmpty(s)) return null;
+        return s.Length <= max ? s : s[..max];
+    }
+}

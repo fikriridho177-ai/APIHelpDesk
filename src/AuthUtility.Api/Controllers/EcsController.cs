@@ -32,15 +32,39 @@ public class EcsController(
     };
 
     // GET api/ecs/curah-hujan/2026-10-01/2026-10-14
-    // = ECS_CurahHujan/GetMonitorCurahHujan/{date1}/{date2} (data logger per stasiun & sensor, VwLoggerTest).
+    // = ECS_CurahHujan/GetMonitorCurahHujan/{date1}/{date2} (data logger per stasiun & sensor).
+    // Nilai dihitung saat baca dari vw_WadLoggerKalibrasi; nama kolom lama dipertahankan
+    // agar kontrak respons halaman Monitor Curah Hujan tidak berubah.
     [HttpGet("curah-hujan/{date1}/{date2}")]
     public Task<IActionResult> GetCurahHujan(string date1, string date2) =>
         Query(date1, date2, @"
-            SELECT *
-            FROM dbo.VwLoggerTest AS a
-            WHERE a.TanggalSensor >= @date1
-              AND a.TanggalSensor < DATEADD(DAY, 1, @date2)
-            ORDER BY a.LoggerID, a.SensorParameterID, a.TanggalSensor");
+            SELECT
+                V.LoggerID, V.LoggerCode, V.NamaLogger, V.Lokasi,
+                V.Latitude, V.Longitude, V.IntervalMenit,
+                V.SensorID, V.SensorCode, V.NamaSensor,
+                V.SensorParameterID, V.ParameterCode, V.NamaParameter,
+                V.JenisParameter, V.RawUnit, V.Satuan AS OutputUnit,
+                V.RawID, V.TanggalSensor, V.ReceivedAt, V.DelayDetik,
+                V.KetRaw AS Ket, V.RawDtlID, V.RawValue,
+                CAST(NULL AS varchar(200)) AS RawText,
+                V.StatusData,
+                V.RawDtlID AS HasilID,
+                V.NilaiKalibrasi AS NilaiHasil,
+                V.Satuan,
+                V.VersiKalibrasi AS VersiProses,
+                V.StatusKalibrasi AS StatusHasil,
+                V.TanggalSensor AS ProcessedAt,
+                V.KalibrasiID,
+                V.VersiKalibrasi,
+                V.TipeKalibrasi,
+                V.KalibrasiBerlakuMulai AS BerlakuMulai,
+                V.KalibrasiBerlakuSampai AS BerlakuSampai,
+                V.KeteranganKalibrasi AS Keterangan,
+                V.TanggalSensor AS Tanggal
+            FROM dbo.vw_WadLoggerKalibrasi AS V
+            WHERE V.TanggalSensor >= @date1
+              AND V.TanggalSensor < DATEADD(DAY, 1, @date2)
+            ORDER BY V.LoggerID, V.SensorParameterID, V.TanggalSensor");
 
     // GET api/ecs/tmak/2026-10-01/2026-10-14
     // = ECS_Tmak/GetMonTmakNew/{date1}/{date2}/{userid}; user ECS dari appsettings Ecs:UserId.
@@ -55,19 +79,21 @@ public class EcsController(
             ("@userid", configuration["Ecs:UserId"] ?? ""));
 
     // GET api/ecs/kelembapan/2026-10-01/2026-10-14
-    // = ECS_CurahHujan/GetMonKelembapan/{date1}/{date2}.
+    // = ECS_CurahHujan/GetMonKelembapan/{date1}/{date2}; kini dari vw_WadLoggerKalibrasi (SOIL_MOISTURE).
     [HttpGet("kelembapan/{date1}/{date2}")]
     public Task<IActionResult> GetKelembapan(string date1, string date2) =>
         Query(date1, date2, @"
             SELECT
-                Tanggal,
-                LokasiCurahHujan     AS Lokasi,
-                NilaiKelembapanTanah AS NilaiKelembapan,
-                IdSensor
-            FROM tblCurahHujanTest
-            WHERE NilaiKelembapanTanah IS NOT NULL
-              AND CONVERT(DATE, Tanggal) BETWEEN @date1 AND @date2
-            ORDER BY Tanggal");
+                V.TanggalSensor  AS Tanggal,
+                V.NamaLogger     AS Lokasi,
+                V.NilaiKalibrasi AS NilaiKelembapan,
+                V.LoggerCode     AS IdSensor
+            FROM dbo.vw_WadLoggerKalibrasi AS V
+            WHERE V.ParameterCode = 'SOIL_MOISTURE'
+              AND V.NilaiKalibrasi IS NOT NULL
+              AND V.TanggalSensor >= @date1
+              AND V.TanggalSensor < DATEADD(DAY, 1, @date2)
+            ORDER BY V.TanggalSensor");
 
     /* =========================================================
        HELPER

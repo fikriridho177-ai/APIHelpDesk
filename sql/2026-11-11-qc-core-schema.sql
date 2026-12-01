@@ -1,3 +1,6 @@
+-- [RENAME 2026-11-26] Skrip pra-rilis: membuat "HistoryQcInspection" dengan nama lama.
+-- Jalankan HANYA sebelum sql/2026-11-26-rename-tables-mst-utl-trn.sql; setelah
+-- rename skrip ini membuat duplikat "HistoryQcInspection" (nama baru: TrnQcInspectionHistory).
 -- QC Module — Core Schema Phase 1
 -- Target database : helpdeskasd (PostgreSQL)
 -- Script idempotent: CREATE TABLE IF NOT EXISTS, CREATE INDEX IF NOT EXISTS.

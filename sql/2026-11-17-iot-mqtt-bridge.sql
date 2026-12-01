@@ -1,3 +1,7 @@
+-- [RENAME 2026-11-26] Skrip pra-rilis: ALTER pada "IotOtaJob" dan "IotDeviceAgent".
+-- Jalankan HANYA sebelum sql/2026-11-26-rename-tables-mst-utl-trn.sql; setelah
+-- rename skrip ini GAGAL (relation does not exist). Nama baru:
+-- TrnIotOtaJob.JobNumber dan MstIotDeviceAgent.LastBatteryVolt.
 -- Hybrid MQTT bridge: nomor job publik untuk topik rsup/wad/devices/{device_id}/ota
 -- dan tegangan baterai terakhir dari telemetri. Idempotent untuk PostgreSQL.
 

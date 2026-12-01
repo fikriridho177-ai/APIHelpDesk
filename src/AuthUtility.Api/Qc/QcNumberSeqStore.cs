@@ -25,10 +25,10 @@ public sealed class NpgsqlQcNumberSeqStore(AppDbContext db) : IQcNumberSeqStore
             await using var command = connection.CreateCommand();
             command.Transaction = db.Database.CurrentTransaction?.GetDbTransaction();
             command.CommandText = """
-                INSERT INTO "MstQcNumberSeq" ("ScopeKey", "LastValue", "UpdatedAt")
+                INSERT INTO "UtlQcNumberSeq" ("ScopeKey", "LastValue", "UpdatedAt")
                 VALUES (@scopeKey, 1, now())
                 ON CONFLICT ("ScopeKey") DO UPDATE
-                SET "LastValue" = "MstQcNumberSeq"."LastValue" + 1, "UpdatedAt" = now()
+                SET "LastValue" = "UtlQcNumberSeq"."LastValue" + 1, "UpdatedAt" = now()
                 RETURNING "LastValue"
                 """;
             var parameter = command.CreateParameter();

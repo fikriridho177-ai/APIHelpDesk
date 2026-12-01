@@ -101,14 +101,13 @@ public sealed class IotHistoryPivotTests
         var sql = IotHistoryPivot.Sql(false);
         Assert.True(sql.IndexOf("OFFSET @offset", StringComparison.Ordinal) < sql.IndexOf("WITH Ranked", StringComparison.Ordinal));
         Assert.Contains("GROUP BY Bucket", sql);
-        Assert.Contains("PARTITION BY H.LoggerID, H.TanggalSensor, D.SensorParameterID", sql);
-        Assert.Contains("X.IsCurrent = 1", sql);
-        Assert.Contains("R.ProcessedAt DESC, R.HasilID DESC, H.ReceivedAt DESC", sql);
-        Assert.Contains("H.RawID DESC, D.RawDtlID DESC", sql);
+        Assert.Contains("PARTITION BY H.LoggerID, H.TanggalSensor, V.SensorParameterID", sql);
+        Assert.Contains("V.StatusKalibrasi = 'OK'", sql);
+        Assert.Contains("V.NilaiKalibrasi IS NOT NULL", sql);
+        Assert.Contains("H.ReceivedAt DESC, H.RawID DESC, V.RawDtlID DESC", sql);
         Assert.Contains("H.RawID <= @watermark", sql);
-        Assert.Contains("R.StatusHasil = 'OK'", sql);
         Assert.Contains("DATEADD(day, -30, @now)", sql);
-        Assert.Contains("GROUP BY D.SensorParameterID", sql);
+        Assert.Contains("SELECT DISTINCT V.SensorParameterID", sql);
         Assert.Contains("ORDER BY Bucket DESC", sql);
         Assert.Contains("ORDER BY Bucket ASC", IotHistoryPivot.Sql(true));
     }

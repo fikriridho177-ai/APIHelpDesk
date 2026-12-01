@@ -7,7 +7,7 @@ Status: **selesai & terverifikasi** (2026-11-19). Lingkup: hanya modul QC pada P
 ### Migrasi SQL (idempotent + rollback)
 - `sql/2026-11-19-qc-foundation.sql` — tanpa `BEGIN/COMMIT` internal agar bisa dibungkus transaksi oleh test.
   - `MstQcForm`: tambah `Version`, `EffectiveFrom`, `Pattern`, `TemplateFile`, `PrintTitle`, `ExcelCode`; ganti index unik `Code` menjadi unik `(Code, Version)`; metadata 3 form pilot lama di-update; insert 10 form baru `ON CONFLICT (Code, Version) DO NOTHING`.
-  - Tabel master baru: `MstQcFormApprovalStep`, `MstQcPersil`, `MstQcPemborong`, `MstQcMandor`, `MstQcJenisPupuk`, `MstQcGrade`, `MstQcStandard`, `MstQcNumberSeq` (FK, index, CHECK).
+  - Tabel master baru: `MstQcFormApprovalStep`, `MstQcPersil`, `MstQcPemborong`, `MstQcMandor`, `MstQcJenisPupuk`, `MstQcGrade`, `MstQcStandard`, `MstQcNumberSeq` → kini `UtlQcNumberSeq` (rename 2026-11-26; FK, index, CHECK).
   - Seed alur approval 4 level × semua form (Dilaporkan / P. Jawab Afd / Diperiksa / Disetujui) dengan `JabatanKode` + fallback `MenuCode='QC_APPROVAL'`, `ApproverGroupId` NULL (belum ada group QC di `UtlGroup`).
   - Seed jenis pupuk & grade; menu `QC_MASTER` + hak akses group ADMIN.
 - `sql/2026-11-19-qc-foundation-rollback.sql` — membatalkan seluruh perubahan di atas secara aman (tidak menghapus form yang sudah punya inspeksi).

@@ -173,7 +173,10 @@ public static class WadHydrologyReader
             rainfall,
             rainyDays,
             latestDate.ToString("yyyy-MM-dd"),
-            regionPoints.Count);
+            regionPoints
+                .Select(point => point.Pos)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Count());
     }
 
     private static decimal? Total(decimal? pagi, decimal? sore)

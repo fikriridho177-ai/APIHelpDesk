@@ -1,3 +1,6 @@
+-- [RENAME 2026-11-26] Skrip pra-rilis: view memakai "HistoryLynRequestLog".
+-- Jalankan HANYA sebelum sql/2026-11-26-rename-tables-mst-utl-trn.sql; setelah
+-- rename skrip ini GAGAL karena "HistoryLynRequestLog" tidak ada (nama baru: TrnLynRequestLog).
 -- View monitoring/analisis read-only untuk domain Sensus/RNA, QC, dan Layanan.
 -- Tidak mencakup WAD maupun IoT. Jalankan setelah rename tabel.
 BEGIN;

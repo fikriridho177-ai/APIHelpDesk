@@ -4,18 +4,11 @@ namespace AuthUtility.Api.Qc;
 
 // Generator nomor inspeksi & nomor finding.
 // Inspeksi (Fase 2): nomor atomik per scope form|wilayah|tahun|bulan dari
-// MstQcNumberSeq, format configurable Qc:Numbering:InspectionPattern.
+// UtlQcNumberSeq, format configurable Qc:Numbering:InspectionPattern.
 // Token: {formCode} {wilayah} {yyyy} {MM} {seq} (plus {prefix}/{year} legacy).
 // Finding: tetap dari identity Id, pola Qc:Numbering:FindingPattern (QC-{prefix}-F-{year}-{seq}).
 public class QcNumberGenerator(IConfiguration config, IQcNumberSeqStore seqStore)
 {
-    private static readonly Dictionary<string, string> DefaultPrefixByCommodity =
-        new(StringComparer.OrdinalIgnoreCase)
-        {
-            ["KELAPA"] = "KLP",
-            ["NANAS"] = "NNS",
-        };
-
     // Contoh hasil: QC-PANEN-KLP/W1/2026/11/0001
     public async Task<string> GenerateInspectionNoAsync(
         string formCode, string? wilayahKode, DateOnly inspectionDate, CancellationToken ct = default)
@@ -53,6 +46,15 @@ public class QcNumberGenerator(IConfiguration config, IQcNumberSeqStore seqStore
 
     private int SeqPad(string key, int fallback) =>
         int.TryParse(config[$"Qc:Numbering:{key}"], out var p) ? Math.Clamp(p, 1, 12) : fallback;
+
+    // Prefix komoditas mengikuti aturan bisnis QC (docs/qc/02-workflow.md:
+    // QC-{KLP|NNS}-F-...). Konfigurasi Qc:Numbering:PrefixByCommodity tetap menimpa.
+    private static readonly Dictionary<string, string> DefaultPrefixByCommodity =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["KELAPA"] = "KLP",
+            ["NANAS"] = "NNS",
+        };
 
     private string GetPrefix(string commodity)
     {

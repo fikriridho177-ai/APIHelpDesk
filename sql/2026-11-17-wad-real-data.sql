@@ -1,3 +1,8 @@
+-- [RENAME 2026-11-26] Skrip pra-rilis: memakai nama snake_case lama
+-- (mst_wad_bangunan_air, trx_wad_log_overflow, trx_wad_subsiden, trx_wad_sipon,
+-- trx_wad_lahan_tergenang). Jalankan HANYA sebelum
+-- sql/2026-11-26-rename-tables-mst-utl-trn.sql; setelah rename skrip ini membuat
+-- ulang struktur lama yang tidak dipakai kode baru.
 -- WAD real data — master bangunan air, log overflow, subsiden, dan blangko lapangan.
 -- Target: PostgreSQL helpdeskasd. Idempotent, aman dijalankan ulang.
 -- Sumber riil: paket "1. Helpdesk ASD" (2026_Laporan Buka-Tutup Overflow.xlsx,

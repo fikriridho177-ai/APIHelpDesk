@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace AuthUtility.Api.Wad;
 
 public sealed record WadMonitoringSource(
@@ -10,7 +12,9 @@ public sealed record WadMonitoringSource(
     string? CoordinateXColumn,
     string? CoordinateYColumn,
     string? KeteranganColumn,
-    string? UserIdColumn
+    string? UserIdColumn,
+    string? RegionJoin = null,
+    string? RegionExpression = null
 );
 
 public static class WadMonitoringRules
@@ -33,13 +37,15 @@ public static class WadMonitoringRules
                 "tmak",
                 "vw_ECSMonTmak",
                 "KodeBlok",
-                null,
+                "KodeWilayah",
                 "Nilai",
                 null,
                 "KoordinatX",
                 "KoordinatY",
                 "Ket",
-                null),
+                null,
+                "LEFT JOIN dbo.tblMstTmak AS M ON M.KodeBlok = v.KodeBlok",
+                "M.KodeWilayah"),
             ["tmat"] = new(
                 "tmat",
                 "vw_ECSMonTmat",
@@ -78,10 +84,13 @@ public static class WadMonitoringRules
                 $"Filter wilayah belum tersedia pada view {source.ViewName}.",
                 nameof(hasWilayah));
 
+        var regionRef = source.RegionExpression
+            ?? (source.RegionColumn is null ? null : $"v.{source.RegionColumn}");
+
         var where = new List<string> { "1 = 1" };
         if (hasStartDate) where.Add("v.Tanggal >= @startDate");
         if (hasEndDate) where.Add("v.Tanggal < DATEADD(DAY, 1, @endDate)");
-        if (hasWilayah) where.Add($"v.{source.RegionColumn} = @wilayah");
+        if (hasWilayah) where.Add($"{regionRef} = @wilayah");
         if (hasPos) where.Add($"v.{source.PositionColumn} = @pos");
 
         var secondaryValue = source.SecondaryValueColumn is null
@@ -104,23 +113,19 @@ public static class WadMonitoringRules
                 '{source.Parameter}' AS parameter,
                 v.Tanggal AS tanggal,
                 v.{source.PositionColumn} AS pos,
-                {(source.RegionColumn is null ? "CAST(NULL AS nvarchar(255))" : $"v.{source.RegionColumn}")} AS wilayah,
+                {(regionRef is null ? "CAST(NULL AS nvarchar(255))" : regionRef)} AS wilayah,
                 v.{source.ValueColumn} AS nilai,
                 {secondaryValue} AS nilaiSekunder,
                 {coordinateX} AS koordinatX,
                 {coordinateY} AS koordinatY,
                 {keterangan} AS keterangan,
                 {userId} AS userId,
-                CASE
-                    WHEN v.Tanggal >= DATEADD(MINUTE, -@onlineWindowMinutes, SYSDATETIME())
-                    THEN CAST(1 AS bit)
-                    ELSE CAST(0 AS bit)
-                END AS isOnline
+                CAST(NULL AS bit) AS isOnline
             """;
 
         var partitionBy = source.RegionColumn is null
             ? $"v.{source.PositionColumn}"
-            : $"v.{source.RegionColumn}, v.{source.PositionColumn}";
+            : $"{regionRef}, v.{source.PositionColumn}";
 
         var tieBreakers = new List<string>
         {
@@ -151,6 +156,7 @@ public static class WadMonitoringRules
                                 {string.Join(",\n                                ", tieBreakers)}
                         ) AS RowNumber
                     FROM dbo.{source.ViewName} AS v
+                    {source.RegionJoin ?? ""}
                     WHERE {string.Join(" AND ", where)}
                 )
                 SELECT
@@ -175,8 +181,20 @@ public static class WadMonitoringRules
             SELECT
                 {projection}
             FROM dbo.{source.ViewName} AS v
+            {source.RegionJoin ?? ""}
             WHERE {string.Join(" AND ", where)}
             ORDER BY v.Tanggal, v.{source.PositionColumn};
             """;
+    }
+
+    // MyKTTATest menyimpan koordinat sebagai varchar berdesimal koma (103,479595).
+    // Normalisasi ke bentuk invariant agar dapat dipakai Leaflet dan validasi angka.
+    public static string? NormalizeCoordinate(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var normalized = value.Trim().Replace(',', '.');
+        return decimal.TryParse(normalized, NumberStyles.Float, CultureInfo.InvariantCulture, out var number)
+            ? number.ToString(CultureInfo.InvariantCulture)
+            : null;
     }
 }

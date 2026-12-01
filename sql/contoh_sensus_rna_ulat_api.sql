@@ -1,3 +1,5 @@
+-- [RENAME 2026-11-26] Contoh query memakai "HistorySnsLog" (nama baru: TrnSnsLog).
+-- Perbarui nama tabel sebelum dipakai lagi; bukan objek skema.
 -- =====================================================================
 -- CONTOH: mengisi form sensus RNA "Sensus Ulat Api" (HPT kelapa)
 -- Database HelpDesk (PostgreSQL). Untuk uji coba / data contoh.

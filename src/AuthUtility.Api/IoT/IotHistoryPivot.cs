@@ -29,21 +29,17 @@ public static class IotHistoryPivot
         SELECT COUNT_BIG(*) AS Total, COALESCE(@watermark, 0) AS SnapshotRawId FROM #HistoryTimes;
 
         WITH ParameterIds AS (
-            SELECT D.SensorParameterID
-            FROM dbo.TrnLoggerRawHdr H
-            INNER JOIN dbo.TrnLoggerRawDtl D ON D.RawID = H.RawID
-            INNER JOIN dbo.TrnLoggerHasil R ON R.RawDtlID = D.RawDtlID
-            WHERE H.LoggerID = @loggerId AND H.RawID <= @watermark
-              AND H.TanggalSensor >= @activeSince AND H.TanggalSensor <= @now
-              AND R.IsCurrent = 1
-              AND R.StatusHasil = 'OK' AND R.NilaiHasil IS NOT NULL
-            GROUP BY D.SensorParameterID
+            SELECT DISTINCT V.SensorParameterID
+            FROM dbo.vw_WadLoggerKalibrasi V
+            WHERE V.LoggerID = @loggerId AND V.RawID <= @watermark
+              AND V.TanggalSensor >= @activeSince AND V.TanggalSensor <= @now
+              AND V.StatusKalibrasi = 'OK' AND V.NilaiKalibrasi IS NOT NULL
         )
         SELECT P.SensorParameterID, P.ParameterCode, P.NamaParameter, V.Satuan
         FROM ParameterIds I
         INNER JOIN dbo.MstSensorParameter P ON P.SensorParameterID = I.SensorParameterID
         OUTER APPLY (
-            SELECT TOP (1) Satuan FROM dbo.vwLoggerDataDetail
+            SELECT TOP (1) Satuan FROM dbo.vw_WadLoggerKalibrasi
             WHERE LoggerID = @loggerId AND SensorParameterID = I.SensorParameterID
               AND NULLIF(LTRIM(RTRIM(Satuan)), '') IS NOT NULL
             ORDER BY SensorCode, ParameterCode, Satuan
@@ -55,26 +51,20 @@ public static class IotHistoryPivot
         OFFSET @offset ROWS FETCH NEXT @pageSize ROWS ONLY;
 
         WITH Ranked AS (
-            SELECT H.Bucket, H.RawID, H.ReceivedAt, D.SensorParameterID, R.NilaiHasil,
+            SELECT H.Bucket, H.RawID, H.ReceivedAt, V.SensorParameterID, V.NilaiKalibrasi,
                 ROW_NUMBER() OVER (
-                    PARTITION BY H.LoggerID, H.TanggalSensor, D.SensorParameterID
-                    ORDER BY R.ProcessedAt DESC, R.HasilID DESC, H.ReceivedAt DESC,
-                        H.RawID DESC, D.RawDtlID DESC
+                    PARTITION BY H.LoggerID, H.TanggalSensor, V.SensorParameterID
+                    ORDER BY H.ReceivedAt DESC, H.RawID DESC, V.RawDtlID DESC
                 ) AS Revision
             FROM #HistoryHeaders H
             INNER JOIN #HistoryPage T ON T.Bucket = H.Bucket
-            LEFT JOIN dbo.TrnLoggerRawDtl D ON D.RawID = H.RawID
-            OUTER APPLY (
-                SELECT TOP (1) X.NilaiHasil, X.ProcessedAt, X.HasilID
-                FROM dbo.TrnLoggerHasil X
-                WHERE X.RawDtlID = D.RawDtlID AND X.IsCurrent = 1
-                ORDER BY X.ProcessedAt DESC, X.HasilID DESC
-            ) R
+            INNER JOIN dbo.vw_WadLoggerKalibrasi V ON V.RawID = H.RawID
+            WHERE V.StatusKalibrasi = 'OK' AND V.NilaiKalibrasi IS NOT NULL
         )
         SELECT Bucket, SensorParameterID, MAX(RawID), MAX(ReceivedAt),
-            CASE WHEN @aggregation = 'sample' THEN MAX(NilaiHasil)
-                 WHEN @aggregationMode = 'sum' THEN SUM(NilaiHasil)
-                 ELSE AVG(NilaiHasil) END AS Value
+            CASE WHEN @aggregation = 'sample' THEN MAX(NilaiKalibrasi)
+                 WHEN @aggregationMode = 'sum' THEN SUM(NilaiKalibrasi)
+                 ELSE AVG(NilaiKalibrasi) END AS Value
         FROM Ranked WHERE Revision = 1
         GROUP BY Bucket, SensorParameterID
         ORDER BY Bucket {{(ascending ? "ASC" : "DESC")}}, SensorParameterID;

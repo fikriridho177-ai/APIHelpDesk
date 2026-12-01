@@ -72,25 +72,25 @@ public class WadOperationsController(
         {
             (true, true) => """
                 SELECT DISTINCT ON (kode_aset) *
-                FROM trx_wad_log_overflow
+                FROM "TrnWadOverflowLog"
                 WHERE tanggal_log >= {0} AND tanggal_log <= {1}
                 ORDER BY kode_aset, tanggal_log DESC, id DESC
                 """,
             (true, false) => """
                 SELECT DISTINCT ON (kode_aset) *
-                FROM trx_wad_log_overflow
+                FROM "TrnWadOverflowLog"
                 WHERE tanggal_log >= {0}
                 ORDER BY kode_aset, tanggal_log DESC, id DESC
                 """,
             (false, true) => """
                 SELECT DISTINCT ON (kode_aset) *
-                FROM trx_wad_log_overflow
+                FROM "TrnWadOverflowLog"
                 WHERE tanggal_log <= {0}
                 ORDER BY kode_aset, tanggal_log DESC, id DESC
                 """,
             _ => """
                 SELECT DISTINCT ON (kode_aset) *
-                FROM trx_wad_log_overflow
+                FROM "TrnWadOverflowLog"
                 ORDER BY kode_aset, tanggal_log DESC, id DESC
                 """,
         };
@@ -489,14 +489,18 @@ public class WadOperationsController(
     {
         if (!await HasPermission(PengamatanMenu, MenuPermission.Create)) return Forbid();
 
-        if (string.IsNullOrWhiteSpace(input.Persil)) return BadRequest(new { message = "Persil wajib diisi." });
+        var persil = await ResolvePersilAsync(input.Persil, input.PersilMasterId, ct);
+        if (persil.Error != null) return BadRequest(new { message = persil.Error });
         if (input.Tanggal == default) return BadRequest(new { message = "Tanggal wajib diisi." });
+        var coordError = ValidateCoordinates(input.Lintang, input.Bujur);
+        if (coordError != null) return BadRequest(new { message = coordError });
         var kondisi = NormalizeChoice(input.Kondisi, "B", "KB", "RB");
         if (kondisi == null) return BadRequest(new { message = "Kondisi harus B, KB, atau RB." });
 
         var record = new WadSiponInspection
         {
-            Persil = input.Persil.Trim(),
+            Persil = persil.Kode,
+            PersilMasterId = persil.MasterId,
             Lintang = input.Lintang,
             Bujur = input.Bujur,
             Tanggal = input.Tanggal,
@@ -513,6 +517,64 @@ public class WadOperationsController(
         db.WadSiponInspections.Add(record);
         await db.SaveChangesAsync(ct);
         return Ok(ToSiponDto(record));
+    }
+
+    [HttpGet("sipon/{id:long}")]
+    public async Task<IActionResult> GetSiponDetail(long id, CancellationToken ct)
+    {
+        if (!await HasPermission(PengamatanMenu, MenuPermission.Read)) return Forbid();
+
+        var record = await db.WadSiponInspections.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
+        return record == null
+            ? NotFound(new { message = "Catatan sipon tidak ditemukan." })
+            : Ok(ToSiponDto(record));
+    }
+
+    [HttpPut("sipon/{id:long}")]
+    public async Task<IActionResult> UpdateSipon(long id, [FromBody] WadSiponInput input, CancellationToken ct)
+    {
+        if (!await HasPermission(PengamatanMenu, MenuPermission.Update)) return Forbid();
+
+        var record = await db.WadSiponInspections.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (record == null) return NotFound(new { message = "Catatan sipon tidak ditemukan." });
+
+        var persil = await ResolvePersilForUpdateAsync(input.Persil, input.PersilMasterId, record.Persil, record.PersilMasterId, ct);
+        if (persil.Error != null) return BadRequest(new { message = persil.Error });
+        if (input.Tanggal == default) return BadRequest(new { message = "Tanggal wajib diisi." });
+        var keepLegacyZero = input.Lintang == record.Lintang && input.Bujur == record.Bujur;
+        var coordError = ValidateCoordinates(input.Lintang, input.Bujur, keepLegacyZero);
+        if (coordError != null) return BadRequest(new { message = coordError });
+        var kondisi = NormalizeChoice(input.Kondisi, "B", "KB", "RB");
+        if (kondisi == null) return BadRequest(new { message = "Kondisi harus B, KB, atau RB." });
+
+        record.Persil = persil.Kode;
+        record.PersilMasterId = persil.MasterId;
+        record.Lintang = input.Lintang;
+        record.Bujur = input.Bujur;
+        record.Tanggal = input.Tanggal;
+        record.Kondisi = kondisi;
+        record.TmaInletCm = input.TmaInletCm;
+        record.TmaOutletCm = input.TmaOutletCm;
+        record.TanggulInlet = NormalizeChoice(input.TanggulInlet, "B", "KB", "RB");
+        record.TanggulOutlet = NormalizeChoice(input.TanggulOutlet, "B", "KB", "RB");
+        record.Komponen = JsonSerializer.Serialize(input.Komponen ?? Array.Empty<string>());
+        record.Keterangan = string.IsNullOrWhiteSpace(input.Keterangan) ? null : input.Keterangan.Trim();
+
+        await db.SaveChangesAsync(ct);
+        return Ok(ToSiponDto(record));
+    }
+
+    [HttpDelete("sipon/{id:long}")]
+    public async Task<IActionResult> DeleteSipon(long id, CancellationToken ct)
+    {
+        if (!await HasPermission(PengamatanMenu, MenuPermission.Delete)) return Forbid();
+
+        var record = await db.WadSiponInspections.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (record == null) return NotFound(new { message = "Catatan sipon tidak ditemukan." });
+
+        db.WadSiponInspections.Remove(record);
+        await db.SaveChangesAsync(ct);
+        return NoContent();
     }
 
     [HttpGet("lahan-tergenang")]
@@ -539,14 +601,18 @@ public class WadOperationsController(
     {
         if (!await HasPermission(LahanMenu, MenuPermission.Create)) return Forbid();
 
-        if (string.IsNullOrWhiteSpace(input.Persil)) return BadRequest(new { message = "Persil wajib diisi." });
+        var persil = await ResolvePersilAsync(input.Persil, input.PersilMasterId, ct);
+        if (persil.Error != null) return BadRequest(new { message = persil.Error });
         if (input.Tanggal == default) return BadRequest(new { message = "Tanggal wajib diisi." });
+        var coordError = ValidateCoordinates(input.Lintang, input.Bujur);
+        if (coordError != null) return BadRequest(new { message = coordError });
         var kondisi = NormalizeChoice(input.Kondisi, "LP", "T");
         if (kondisi == null) return BadRequest(new { message = "Kondisi harus LP atau T." });
 
         var record = new WadFloodedLandObservation
         {
-            Persil = input.Persil.Trim(),
+            Persil = persil.Kode,
+            PersilMasterId = persil.MasterId,
             Lintang = input.Lintang,
             Bujur = input.Bujur,
             Tanggal = input.Tanggal,
@@ -564,6 +630,63 @@ public class WadOperationsController(
         return Ok(ToLahanDto(record));
     }
 
+    [HttpGet("lahan-tergenang/{id:long}")]
+    public async Task<IActionResult> GetLahanTergenangDetail(long id, CancellationToken ct)
+    {
+        if (!await HasPermission(LahanMenu, MenuPermission.Read)) return Forbid();
+
+        var record = await db.WadFloodedLandObservations.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
+        return record == null
+            ? NotFound(new { message = "Observasi lahan tergenang tidak ditemukan." })
+            : Ok(ToLahanDto(record));
+    }
+
+    [HttpPut("lahan-tergenang/{id:long}")]
+    public async Task<IActionResult> UpdateLahanTergenang(long id, [FromBody] WadLahanInput input, CancellationToken ct)
+    {
+        if (!await HasPermission(LahanMenu, MenuPermission.Update)) return Forbid();
+
+        var record = await db.WadFloodedLandObservations.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (record == null) return NotFound(new { message = "Observasi lahan tergenang tidak ditemukan." });
+
+        var persil = await ResolvePersilForUpdateAsync(input.Persil, input.PersilMasterId, record.Persil, record.PersilMasterId, ct);
+        if (persil.Error != null) return BadRequest(new { message = persil.Error });
+        if (input.Tanggal == default) return BadRequest(new { message = "Tanggal wajib diisi." });
+        var keepLegacyZero = input.Lintang == record.Lintang && input.Bujur == record.Bujur;
+        var coordError = ValidateCoordinates(input.Lintang, input.Bujur, keepLegacyZero);
+        if (coordError != null) return BadRequest(new { message = coordError });
+        var kondisi = NormalizeChoice(input.Kondisi, "LP", "T");
+        if (kondisi == null) return BadRequest(new { message = "Kondisi harus LP atau T." });
+
+        record.Persil = persil.Kode;
+        record.PersilMasterId = persil.MasterId;
+        record.Lintang = input.Lintang;
+        record.Bujur = input.Bujur;
+        record.Tanggal = input.Tanggal;
+        record.Kondisi = kondisi;
+        record.TmatCm = input.TmatCm;
+        record.LuasHa = input.LuasHa;
+        record.AksesJalan = NormalizeChoice(input.AksesJalan, "B", "S");
+        record.Tanggul = NormalizeChoice(input.Tanggul, "B", "J");
+        record.Keterangan = string.IsNullOrWhiteSpace(input.Keterangan) ? null : input.Keterangan.Trim();
+
+        await db.SaveChangesAsync(ct);
+        return Ok(ToLahanDto(record));
+    }
+
+    [HttpDelete("lahan-tergenang/{id:long}")]
+    public async Task<IActionResult> DeleteLahanTergenang(long id, CancellationToken ct)
+    {
+        if (!await HasPermission(LahanMenu, MenuPermission.Delete)) return Forbid();
+
+        var record = await db.WadFloodedLandObservations.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (record == null) return NotFound(new { message = "Observasi lahan tergenang tidak ditemukan." });
+
+        db.WadFloodedLandObservations.Remove(record);
+        await db.SaveChangesAsync(ct);
+        return NoContent();
+    }
+
     /* =========================================================
        HELPER
     ========================================================= */
@@ -578,6 +701,73 @@ public class WadOperationsController(
             .FirstOrDefaultAsync(ct)
         ?? User.Identity?.Name
         ?? "Sistem";
+
+    // Identitas persil: utamakan PersilMasterId (kontrak baru). Permintaan lama yang hanya
+    // mengirim teks tetap diterima bila cocok tepat satu baris aktif; kode/ nama yang cocok
+    // ke beberapa sumber ditolak agar sumber tidak dipilih diam-diam.
+    // Selama master belum pernah disinkronkan (kosong), validasi dilewati agar entri lama tidak macet.
+    private sealed record PersilResolution(long? MasterId, string Kode, string? Error);
+
+    // Pada edit, teks persil yang tidak berubah mempertahankan referensi lama apa adanya,
+    // termasuk baris lama dengan PersilMasterId NULL. Referensi hanya berubah bila pengguna
+    // memilih kandidat lain secara eksplisit atau mengubah teks persil.
+    private async Task<PersilResolution> ResolvePersilForUpdateAsync(
+        string? persil, long? persilMasterId, string existingKode, long? existingMasterId, CancellationToken ct)
+    {
+        var text = persil?.Trim() ?? "";
+        if (string.Equals(text, existingKode, StringComparison.OrdinalIgnoreCase)
+            && (persilMasterId is null || persilMasterId == existingMasterId))
+            return new(existingMasterId, existingKode, null);
+
+        return await ResolvePersilAsync(persil, persilMasterId, ct);
+    }
+
+    private async Task<PersilResolution> ResolvePersilAsync(string? persil, long? persilMasterId, CancellationToken ct)
+    {
+        var text = persil?.Trim() ?? "";
+
+        if (persilMasterId is <= 0)
+            return new(null, text, "PersilMasterId tidak valid.");
+
+        if (persilMasterId is not null)
+        {
+            var row = await db.PersilMasters.AsNoTracking()
+                .Where(x => x.Id == persilMasterId && x.Aktif)
+                .Select(x => new { x.Id, x.KodePersil })
+                .FirstOrDefaultAsync(ct);
+            if (row == null)
+                return new(null, text, "Persil yang dipilih tidak ditemukan atau tidak aktif.");
+            if (text.Length > 0 && !string.Equals(text, row.KodePersil, StringComparison.OrdinalIgnoreCase))
+                return new(null, text, "Kode persil tidak cocok dengan ID yang dipilih.");
+            return new(row.Id, row.KodePersil, null);
+        }
+
+        if (text.Length == 0)
+            return new(null, text, "Persil wajib diisi.");
+
+        if (!await db.PersilMasters.AnyAsync(x => x.Aktif, ct))
+            return new(null, text, null);
+
+        var code = text.ToLowerInvariant();
+        var matches = await db.PersilMasters.AsNoTracking()
+            .Where(x => x.Aktif
+                && (x.KodePersil.ToLower() == code
+                    || (x.PersilId != null && x.PersilId.ToLower() == code)
+                    || (x.NamaPersil != null && x.NamaPersil.ToLower() == code)))
+            .Select(x => new { x.Id, x.KodePersil, x.Sumber })
+            .Take(6)
+            .ToListAsync(ct);
+
+        if (matches.Count == 0)
+            return new(null, text, $"Persil '{text}' tidak ada di master persil.");
+        if (matches.Count > 1)
+        {
+            var sumber = string.Join(", ", matches.Select(m => m.Sumber).Distinct(StringComparer.OrdinalIgnoreCase));
+            return new(null, text,
+                $"Persil '{text}' cocok ke lebih dari satu baris master (sumber: {sumber}). Pilih persil dari daftar agar sumbernya jelas.");
+        }
+        return new(matches[0].Id, text, null);
+    }
 
     private static string? NormalizeStatus(string? value)
     {
@@ -595,6 +785,24 @@ public class WadOperationsController(
         if (string.IsNullOrWhiteSpace(value)) return null;
         var normalized = value.Trim().ToUpperInvariant();
         return allowed.Contains(normalized, StringComparer.Ordinal) ? normalized : null;
+    }
+
+    // Koordinat opsional: kosong keduanya = entri manual. Bila salah satu diisi,
+    // keduanya wajib lengkap dan dalam rentang derajat global. Transaksi baru menolak
+    // 0,0 karena berarti koordinat tidak tersedia dan tidak boleh dipakai memetakan;
+    // baris lama yang sudah 0,0 tetap boleh disimpan tanpa perubahan koordinat.
+    private static string? ValidateCoordinates(decimal? lintang, decimal? bujur, bool keepLegacyZero = false)
+    {
+        if (lintang is null && bujur is null) return null;
+        if (lintang is null || bujur is null)
+            return "Lintang dan Bujur harus diisi berpasangan (atau kosongkan keduanya).";
+        if (lintang is < -90 or > 90)
+            return "Lintang harus berada di antara -90 dan 90.";
+        if (bujur is < -180 or > 180)
+            return "Bujur harus berada di antara -180 dan 180.";
+        if (!keepLegacyZero && lintang == 0 && bujur == 0)
+            return "Koordinat 0,0 dianggap tidak tersedia. Isi lintang dan bujur yang valid, atau kosongkan keduanya.";
+        return null;
     }
 
     // M01 dimulai 29 Desember 2025 mengikuti seri mingguan sumber.
@@ -622,6 +830,8 @@ public class WadOperationsController(
     private static WadSiponRecordDto ToSiponDto(WadSiponInspection record) => new(
         record.Id,
         record.Persil,
+        record.Lintang,
+        record.Bujur,
         record.Tanggal.ToString("yyyy-MM-dd"),
         record.Kondisi,
         record.TmaInletCm,
@@ -631,11 +841,14 @@ public class WadOperationsController(
         record.Komponen,
         record.Keterangan,
         record.CreatedBy,
-        record.CreatedAt);
+        record.CreatedAt,
+        record.PersilMasterId);
 
     private static WadLahanRecordDto ToLahanDto(WadFloodedLandObservation record) => new(
         record.Id,
         record.Persil,
+        record.Lintang,
+        record.Bujur,
         record.Tanggal.ToString("yyyy-MM-dd"),
         record.Kondisi,
         record.TmatCm,
@@ -644,7 +857,8 @@ public class WadOperationsController(
         record.Tanggul,
         record.Keterangan,
         record.CreatedBy,
-        record.CreatedAt);
+        record.CreatedAt,
+        record.PersilMasterId);
 }
 
 public sealed record WadSiponInput(
@@ -658,7 +872,8 @@ public sealed record WadSiponInput(
     string? TanggulInlet,
     string? TanggulOutlet,
     string[]? Komponen,
-    string? Keterangan);
+    string? Keterangan,
+    long? PersilMasterId = null);
 
 public sealed record WadLahanInput(
     string? Persil,
@@ -670,4 +885,5 @@ public sealed record WadLahanInput(
     decimal? LuasHa,
     string? AksesJalan,
     string? Tanggul,
-    string? Keterangan);
+    string? Keterangan,
+    long? PersilMasterId = null);

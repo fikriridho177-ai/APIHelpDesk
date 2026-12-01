@@ -55,7 +55,7 @@ sesuai batasan script. Guard rollback (`RAISE EXCEPTION` bila ada revisi ganda a
 - Temuan: `Active = {OPEN, IN_PROGRESS, DONE}` — **DONE masih menghitung sebagai terbuka**
   (belum diverifikasi) dan masih memblokir CLOSE inspeksi. Terminal temuan = `VERIFIED`.
 - APPROVED terkunci; koreksi lewat REVISION (wajib komentar) lalu RESUBMIT.
-  Setiap perubahan status tercatat di `HistoryQcInspection` dalam transaksi yang sama.
+  Setiap perubahan status tercatat di `TrnQcInspectionHistory` dalam transaksi yang sama.
 
 ## 4. Alur approval (master-driven)
 
@@ -83,7 +83,7 @@ Langkah pembuat tidak bisa di-approve manual.
 
 ## 5. Penomoran atomik
 
-- `MstQcNumberSeq` + `IQcNumberSeqStore`: `INSERT … ON CONFLICT (ScopeKey) DO UPDATE … RETURNING`
+- `UtlQcNumberSeq` + `IQcNumberSeqStore`: `INSERT … ON CONFLICT (ScopeKey) DO UPDATE … RETURNING`
   (parameterized, ikut transaksi EF berjalan) → tidak ada nomor ganda saat konkuren.
 - Nomor inspeksi: `{FormCode}/{Wilayah}/{yyyy}/{MM}/{seq4}` per scope
   `form|wilayah|tahun|bulan`; wilayah kosong → `-`. Pola dapat dikonfigurasi
