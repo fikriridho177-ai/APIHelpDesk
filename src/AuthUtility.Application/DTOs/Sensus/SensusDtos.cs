@@ -211,7 +211,9 @@ public record SnsPersilStatusDto(
     DateOnly? TerakhirSensus,
     int? HariSejak,
     int JumlahSensus,
-    string Status
+    string Status,
+    string? SensusTerakhirSumber = null,
+    string? SensusTerakhirPersilId = null
 );
 
 public record SnsPersilStatusResultDto(

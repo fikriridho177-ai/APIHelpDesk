@@ -57,6 +57,29 @@ internal static class QcTypedGrid
                 ?? throw new ArgumentException("Form grid QC tidak dikenal.", nameof(code))
         };
 
+    internal static Task<JsonDocument?> ReadRawAsync(string? code, AppDbContext db, long id, string? header, CancellationToken ct)
+    {
+        if (QcConfiguredForms.Find(code) is { } configured)
+            return configured.ReadRawAsync(db, id, header, ct);
+
+        var table = code switch
+        {
+            QcPlNenasDetail.FormCode => "TrnQcInspSampelPlNenas",
+            QcHormonNenasDetail.FormCode => "TrnQcInspSampelHormonNenas",
+            QcPemupukanKelapaDetail.FormCode => "TrnQcInspSampelPemupukanKelapa",
+            QcPanenKelapaDetail.FormCode or QcPanenKelapaDetail.RstmFormCode => "TrnQcInspSampelPanenKelapa",
+            _ => null,
+        };
+        if (table is null) return Task.FromResult<JsonDocument?>(null);
+
+        return QcConfiguredGrid.ReadRawAsync(db, id, header, table, "samples", ct,
+            code == QcPlNenasDetail.FormCode ? row =>
+            {
+                if (row["alangAlangHidup"] is { } flag)
+                    row["alangAlangHidup"] = flag.GetValue<bool>() ? "YA" : "TIDAK";
+            } : null);
+    }
+
     private static string SubparcelHeader(JsonElement data) =>
         data.TryGetProperty("subpersil", out var subpersil) && subpersil.ValueKind == JsonValueKind.String
             ? JsonSerializer.Serialize(new { subpersil = subpersil.GetString() }) : "{}";

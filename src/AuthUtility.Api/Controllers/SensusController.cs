@@ -316,31 +316,36 @@ public partial class SensusController(
             .Take(PersilReader.MaxRows)
             .ToList();
 
+        var sources = SensusPersilHistory.Sources(source.Key);
         var recentQuery = db.SnsHeaders.AsNoTracking()
-            .Where(x => x.PersilSumber == source.Key && (x.Status == SnsStatus.Approved || x.Status == SnsStatus.Submitted))
-            .Where(x => wilayah == null || x.KodeWilayah == wilayah);
-        var child = await recentQuery.SelectMany(x => x.HptDetails.Select(d => new { x.PersilId, JenisId = d.HptId, x.TanggalSensus }))
+            .Where(x => sources.Contains(x.PersilSumber) &&
+                (x.Status == SnsStatus.Approved || x.Status == SnsStatus.Submitted));
+        var child = await recentQuery.SelectMany(x => x.HptDetails.Select(detail => new
+            { x.PersilSumber, x.PersilId, x.PersilKode, x.KodeWilayah, x.KodeAfdeling, JenisId = detail.HptId, x.TanggalSensus }))
             .Where(x => jenisId == null || x.JenisId == jenisId)
-            .GroupBy(x => new { x.PersilId, x.JenisId })
-            .Select(g => new { g.Key.PersilId, g.Key.JenisId, Last = g.Max(x => x.TanggalSensus), Count = g.Count() })
+            .GroupBy(x => new { x.PersilSumber, x.PersilId, x.PersilKode, x.KodeWilayah, x.KodeAfdeling, x.JenisId })
+            .Select(g => new SensusPersilHistory.Entry(g.Key.PersilSumber, g.Key.PersilId, g.Key.PersilKode, g.Key.KodeWilayah,
+                g.Key.KodeAfdeling, g.Key.JenisId, g.Max(x => x.TanggalSensus), g.Count()))
             .ToListAsync();
         var legacy = await recentQuery.Where(x => !x.HptDetails.Any() && x.JenisId != null && (jenisId == null || x.JenisId == jenisId))
-            .GroupBy(x => new { x.PersilId, JenisId = x.JenisId!.Value })
-            .Select(g => new { g.Key.PersilId, g.Key.JenisId, Last = g.Max(x => x.TanggalSensus), Count = g.Count() })
+            .GroupBy(x => new { x.PersilSumber, x.PersilId, x.PersilKode, x.KodeWilayah, x.KodeAfdeling, JenisId = x.JenisId!.Value })
+            .Select(g => new SensusPersilHistory.Entry(g.Key.PersilSumber, g.Key.PersilId, g.Key.PersilKode, g.Key.KodeWilayah,
+                g.Key.KodeAfdeling, g.Key.JenisId, g.Max(x => x.TanggalSensus), g.Count()))
             .ToListAsync();
-        var stats = child.Concat(legacy).GroupBy(x => (x.PersilId, x.JenisId))
-            .ToDictionary(g => g.Key, g => (Last: g.Max(x => x.Last), Count: g.Sum(x => x.Count)));
+        // Wilayah filter is applied to the active catalog. A stored header can retain a former wilayah.
+        var stats = SensusPersilHistory.Match(source.Key, persilList, child.Concat(legacy));
 
         var batas = today.AddDays(-hari);
         return (
             from persil in persilList
             from jenis in jenisList
-            let stat = stats.TryGetValue((persil.PersilId!, jenis.Id), out var s) ? (Last: (DateOnly?)s.Last, Count: s.Count) : (Last: (DateOnly?)null, Count: 0)
-            let last = stat.Last
+            let stat = stats.GetValueOrDefault((persil.PersilId!.Trim(), jenis.Id))
+            let last = stat.Latest?.Last
             select new SnsPersilStatusDto(
                 source.Key, persil.PersilId!, persil.Kode, persil.Wilayah, persil.Afdeling, jenis.Id, jenis.Name,
                 last, last == null ? null : today.DayNumber - last.Value.DayNumber, stat.Count,
-                last == null ? "BELUM" : last < batas ? "TERLAMBAT" : "SUDAH"))
+                last == null ? "BELUM" : last < batas ? "TERLAMBAT" : "SUDAH",
+                stat.Latest?.Source, stat.Latest?.PersilId))
             .ToList();
     }
 
@@ -495,43 +500,12 @@ public partial class SensusController(
     private async Task<List<SnsPersilTerlambatDto>> GetPersilTerlambat(
         PersilReader.Source source, int? jenisId, string? wilayah, DateOnly today, int hari)
     {
-        var jenisList = await db.SnsJenis.AsNoTracking()
-            .Where(x => x.Active && (jenisId == null || x.Id == jenisId) && (x.Komoditas == "SEMUA" || x.Komoditas == source.Komoditas))
-            .Select(x => new { x.Id, x.Name })
-            .ToListAsync();
-
-        if (jenisList.Count == 0) return new();
-
-        var persilList = (await persilReader.ListAsync(source, wilayah))
-            .Where(p => !string.IsNullOrWhiteSpace(p.PersilId))
-            .Take(PersilReader.MaxRows)
-            .ToList();
-
-        var recentQuery = db.SnsHeaders.AsNoTracking()
-            .Where(x => x.PersilSumber == source.Key && (x.Status == SnsStatus.Approved || x.Status == SnsStatus.Submitted))
-            .Where(x => wilayah==null || x.KodeWilayah==wilayah);
-        var childDates=await recentQuery.SelectMany(x=>x.HptDetails.Select(d=>new {x.PersilId,JenisId=d.HptId,x.TanggalSensus}))
-            .Where(x=>jenisId==null||x.JenisId==jenisId)
-            .GroupBy(x => new { x.PersilId, x.JenisId })
-            .Select(g => new { g.Key.PersilId, g.Key.JenisId, Last = g.Max(x => x.TanggalSensus) })
-            .ToListAsync();
-        var legacyDates=await recentQuery.Where(x=>!x.HptDetails.Any() && x.JenisId!=null && (jenisId==null||x.JenisId==jenisId))
-            .GroupBy(x=>new{x.PersilId,JenisId=x.JenisId!.Value})
-            .Select(g=>new{g.Key.PersilId,g.Key.JenisId,Last=g.Max(x=>x.TanggalSensus)}).ToListAsync();
-        var terakhir=childDates.Concat(legacyDates).GroupBy(x=>(x.PersilId,x.JenisId)).ToDictionary(g=>g.Key,g=>g.Max(x=>x.Last));
-
-        var batas = today.AddDays(-hari);
-
-        return (
-                from persil in persilList
-                from jenis in jenisList
-                let last = terakhir.TryGetValue((persil.PersilId!, jenis.Id), out var d) ? d : (DateOnly?)null
-                where last == null || last < batas
-                select new SnsPersilTerlambatDto(
-                    source.Key, persil.PersilId!, persil.Kode, persil.Wilayah, persil.Afdeling, jenis.Id, jenis.Name,
-                    last, last == null ? null : today.DayNumber - last.Value.DayNumber))
-            .OrderBy(x => x.TerakhirSensus.HasValue).ThenByDescending(x => x.HariSejak)
+        var statuses = await BuildPersilStatus(source, jenisId, wilayah, today, hari);
+        return statuses.Where(row => row.Status is "BELUM" or "TERLAMBAT")
+            .OrderBy(row => row.TerakhirSensus.HasValue).ThenByDescending(row => row.HariSejak)
             .Take(MaxPersilTerlambat)
+            .Select(row => new SnsPersilTerlambatDto(row.PersilSumber, row.PersilId, row.PersilKode,
+                row.KodeWilayah, row.KodeAfdeling, row.JenisId, row.JenisName, row.TerakhirSensus, row.HariSejak))
             .ToList();
     }
 
