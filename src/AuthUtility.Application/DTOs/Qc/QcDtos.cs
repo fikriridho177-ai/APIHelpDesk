@@ -116,7 +116,8 @@ public record QcInspectionDetailDto(
     int FormVersion,
     List<QcApprovalDto> Approvals,
     List<QcFindingListItemDto> Findings,
-    List<QcHistoryDto> Histories
+    List<QcHistoryDto> Histories,
+    string? DataWarning = null
 );
 
 /* ---------- Inspection: request ---------- */

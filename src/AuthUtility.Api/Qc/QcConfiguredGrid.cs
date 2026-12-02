@@ -111,6 +111,32 @@ internal sealed class QcConfiguredGrid(
         return JsonDocument.Parse(data.ToJsonString());
     }
 
+    internal Task<JsonDocument?> ReadRawAsync(AppDbContext db, long id, string? header, CancellationToken ct) =>
+        ReadRawAsync(db, id, header, table, rowKey, ct);
+
+    internal static async Task<JsonDocument?> ReadRawAsync(AppDbContext db, long id, string? header,
+        string table, string rowKey, CancellationToken ct, Action<JsonObject>? normalize = null)
+    {
+        var data = header == null ? new JsonObject() : JsonNode.Parse(header) as JsonObject ?? new();
+        if (data[rowKey] is JsonArray { Count: > 0 }) return JsonDocument.Parse(data.ToJsonString());
+
+        var rows = await db.Database.SqlQuery<string>(FormattableStringFactory.Create($$"""
+            SELECT (to_jsonb(s) - 'InspectionId' - 'Id')::text AS "Value"
+            FROM "{{table}}" s WHERE s."InspectionId" = {0} ORDER BY s."RowNo"
+            """, id)).ToListAsync(ct);
+        if (rows.Count == 0) return null;
+
+        var samples = new JsonArray();
+        foreach (var row in rows)
+        {
+            var sample = CamelObject(row);
+            normalize?.Invoke(sample);
+            samples.Add(sample);
+        }
+        data[rowKey] = samples;
+        return JsonDocument.Parse(data.ToJsonString());
+    }
+
     private static JsonObject CamelObject(string json)
     {
         var input = JsonNode.Parse(json)!.AsObject();

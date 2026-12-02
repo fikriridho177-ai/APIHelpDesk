@@ -220,25 +220,51 @@ public class QcInspectionsController(
 
         // Panen Nenas: baris typed digabung kembali sebagai data.samples untuk frontend.
         JsonDocument? data;
-        if (x.Form?.Code == QcPanenNenasDetail.FormCode)
+        string? dataWarning = null;
+        try
         {
-            var sampel = await db.QcPanenNenasSamples.AsNoTracking()
-                .Where(s => s.InspectionId == id).OrderBy(s => s.RowNo).ToListAsync(ct);
-            data = QcPanenNenasDetail.WithSamples(x.DataJson, sampel);
+            if (x.Form?.Code == QcPanenNenasDetail.FormCode)
+            {
+                var sampel = await db.QcPanenNenasSamples.AsNoTracking()
+                    .Where(s => s.InspectionId == id).OrderBy(s => s.RowNo).ToListAsync(ct);
+                data = QcPanenNenasDetail.WithSamples(x.DataJson, sampel);
+            }
+            else if (QcKebersihanController.IsMonthly(x))
+            {
+                var rows = await QcKebersihanController.ReadRowsAsync(db, id, ct);
+                var rekap = await QcKebersihanController.ReadInspectionRecapAsync(db, id, ct);
+                data = JsonSerializer.SerializeToDocument(new { rows, rekap }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            }
+            else if (QcTypedGrid.IsTyped(x.Form?.Code))
+            {
+                data = await QcTypedGrid.ReadAsync(x.Form?.Code, db, id, x.DataJson, ct);
+            }
+            else
+            {
+                data = ParseData(x.DataJson);
+            }
         }
-        else if (QcKebersihanController.IsMonthly(x))
+        catch (Exception exception) when (IsDetailSchemaError(exception))
         {
-            var rows = await QcKebersihanController.ReadRowsAsync(db, id, ct);
-            var rekap = await QcKebersihanController.ReadInspectionRecapAsync(db, id, ct);
-            data = JsonSerializer.SerializeToDocument(new { rows, rekap }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
-        }
-        else if (QcTypedGrid.IsTyped(x.Form?.Code))
-        {
-            data = await QcTypedGrid.ReadAsync(x.Form?.Code, db, id, x.DataJson, ct);
-        }
-        else
-        {
-            data = ParseData(x.DataJson);
+            logger?.LogError(exception, "Skema detail inspeksi QC tidak lengkap. Inspeksi {InspectionId}, form {FormCode}.", id, x.Form?.Code);
+            data = null;
+            if (x.Status == QcInspectionStatus.Draft && QcTypedGrid.IsTyped(x.Form?.Code))
+            {
+                try
+                {
+                    data = await QcTypedGrid.ReadRawAsync(x.Form?.Code, db, id, x.DataJson, ct);
+                }
+                catch (Npgsql.PostgresException rawError) when (IsDetailSchemaError(rawError))
+                {
+                    logger?.LogError(rawError, "Tabel sampel draft QC gagal dibaca. Inspeksi {InspectionId}.", id);
+                }
+            }
+            if (data == null)
+                return StatusCode(503, new
+                {
+                    message = $"Skema detail untuk {x.Form?.Code ?? "form ini"} belum sesuai. Hubungi admin untuk memeriksa migrasi QC."
+                });
+            dataWarning = "Isian draft ditampilkan dari tabel sampel. Rekap hasil hitung belum tersedia.";
         }
 
         var detail = new QcInspectionDetailDto(
@@ -260,7 +286,8 @@ public class QcInspectionsController(
             findings.Select(f => BuildFindingListItem(f, x.InspectionNo, today)).ToList(),
             histories.Select(h => new QcHistoryDto(
                 h.Id, h.Action, h.FromStatus, h.ToStatus, h.ApprovalLevel, h.Note,
-                h.UserId, h.User?.Name, h.CreatedAt)).ToList());
+                h.UserId, h.User?.Name, h.CreatedAt)).ToList(),
+            dataWarning);
 
         return Ok(detail);
     }
@@ -362,19 +389,30 @@ public class QcInspectionsController(
         inspection.InspectionNo = await numbers.GenerateInspectionNoAsync(
             form.Code, inspection.WilayahKode, inspection.InspectionDate, ct);
 
-        db.QcHistories.Add(new QcHistory
+        var history = new QcHistory
         {
             InspectionId = inspection.Id,
             UserId = access.UserId,
             Action = QcHistoryAction.Create,
             ToStatus = QcInspectionStatus.Draft,
             Note = $"Draft inspeksi {form.Name} dibuat."
-        });
+        };
+        db.QcHistories.Add(history);
 
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
 
-        return await GetInspection(inspection.Id, ct);
+        // Konfirmasi penyimpanan dari transaksi yang sudah selesai. Detail dan rekap dibaca lewat GET.
+        var summary = BuildListItem(inspection, access, 0, 0, [], access.User.Name) with
+        {
+            FormCode = form.Code,
+            FormName = form.Name,
+        };
+        return Ok(new QcInspectionDetailDto(summary, body.Data, inspection.KodeAfdeling, inspection.PersilId,
+            inspection.PemborongId, null, inspection.MandorId, null, inspection.InspectorUserId,
+            inspection.InspectorNameSnapshot, inspection.NoIcarLama, form.Version, [], [],
+            [new QcHistoryDto(history.Id, history.Action, history.FromStatus, history.ToStatus,
+                history.ApprovalLevel, history.Note, history.UserId, access.User.Name, history.CreatedAt)]));
     }
 
     // PUT /api/qc/inspections/{id}  (edit draft / saat revisi)
@@ -931,6 +969,12 @@ public class QcInspectionsController(
             f.Status, f.PicUserId, f.PicNameSnapshot, f.TargetDate,
             QcFindingStatus.Active.Contains(f.Status) && f.TargetDate.HasValue && f.TargetDate.Value < today,
             f.CreatedAt);
+
+    private static bool IsDetailSchemaError(Exception error) => error is InvalidCastException ||
+        error is Npgsql.PostgresException
+        {
+            SqlState: Npgsql.PostgresErrorCodes.UndefinedTable or Npgsql.PostgresErrorCodes.UndefinedColumn
+        };
 
     private static JsonDocument? ParseData(string? json) =>
         string.IsNullOrWhiteSpace(json) ? null : JsonDocument.Parse(json);

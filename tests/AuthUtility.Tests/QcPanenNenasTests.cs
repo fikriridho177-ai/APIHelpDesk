@@ -43,7 +43,10 @@ public class QcPanenNenasTests
             Data = Data(TwoRows),
         }, default);
 
-        Assert.IsType<OkObjectResult>(result);
+        var saved = Assert.IsType<QcInspectionDetailDto>(Assert.IsType<OkObjectResult>(result).Value);
+        Assert.Equal("QC-PANEN-NNS", saved.Summary.FormCode);
+        Assert.False(string.IsNullOrWhiteSpace(saved.Summary.InspectionNo));
+        Assert.Single(saved.Histories);
         var rows = db.QcPanenNenasSamples.OrderBy(x => x.RowNo).ToList();
         Assert.Equal(2, rows.Count);
         Assert.Equal(1, rows[0].RowNo);
@@ -57,6 +60,7 @@ public class QcPanenNenasTests
         Assert.All(rows, r => Assert.Equal(db.QcInspections.Single().Id, r.InspectionId));
 
         var inspection = db.QcInspections.Single();
+        Assert.Equal(inspection.Id, saved.Summary.Id);
         Assert.DoesNotContain("samples", inspection.DataJson);
         Assert.Contains("umurPanen", inspection.DataJson);
     }
