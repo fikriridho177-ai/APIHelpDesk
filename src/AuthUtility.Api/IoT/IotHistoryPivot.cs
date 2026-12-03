@@ -12,7 +12,8 @@ public static class IotHistoryPivot
         DECLARE @watermark bigint = COALESCE(@snapshotRawId,
             (SELECT MAX(RawID) FROM dbo.TrnLoggerRawHdr WHERE LoggerID = @loggerId));
         DECLARE @now datetime2 = DATEADD(hour, 7, SYSUTCDATETIME());
-        -- Kolom hanya untuk sensor yang masih mengirim hasil valid (contoh AWLC tanpa suhu/kelembapan).
+        -- Kolom untuk semua parameter yang masih punya baris mentah dalam 30 hari terakhir.
+        -- Nilai boleh NULL (sensor gagal baca) agar kolom tetap tampil.
         DECLARE @activeSince datetime2 = DATEADD(day, -30, @now);
         SELECT H.RawID, H.LoggerID, H.TanggalSensor, H.ReceivedAt,
             CASE @aggregation
@@ -29,13 +30,17 @@ public static class IotHistoryPivot
         SELECT COUNT_BIG(*) AS Total, COALESCE(@watermark, 0) AS SnapshotRawId FROM #HistoryTimes;
 
         WITH ParameterIds AS (
-            SELECT DISTINCT V.SensorParameterID
-            FROM dbo.vw_WadLoggerKalibrasi V
-            WHERE V.LoggerID = @loggerId AND V.RawID <= @watermark
-              AND V.TanggalSensor >= @activeSince AND V.TanggalSensor <= @now
-              AND V.StatusKalibrasi = 'OK' AND V.NilaiKalibrasi IS NOT NULL
+            SELECT DISTINCT RD.SensorParameterID
+            FROM dbo.TrnLoggerRawDtl RD
+            INNER JOIN dbo.TrnLoggerRawHdr H ON H.RawID = RD.RawID
+            INNER JOIN dbo.MstSensorParameter P ON P.SensorParameterID = RD.SensorParameterID
+            INNER JOIN dbo.MstSensor S ON S.SensorID = P.SensorID
+            WHERE H.LoggerID = @loggerId AND H.RawID <= @watermark
+              AND H.TanggalSensor >= @activeSince AND H.TanggalSensor <= @now
+              AND S.Aktif = 1 AND P.Aktif = 1
         )
-        SELECT P.SensorParameterID, P.ParameterCode, P.NamaParameter, V.Satuan
+        SELECT P.SensorParameterID, P.ParameterCode, P.NamaParameter,
+            COALESCE(V.Satuan, P.OutputUnit) AS Satuan
         FROM ParameterIds I
         INNER JOIN dbo.MstSensorParameter P ON P.SensorParameterID = I.SensorParameterID
         OUTER APPLY (

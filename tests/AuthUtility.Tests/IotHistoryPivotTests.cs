@@ -107,7 +107,9 @@ public sealed class IotHistoryPivotTests
         Assert.Contains("H.ReceivedAt DESC, H.RawID DESC, V.RawDtlID DESC", sql);
         Assert.Contains("H.RawID <= @watermark", sql);
         Assert.Contains("DATEADD(day, -30, @now)", sql);
-        Assert.Contains("SELECT DISTINCT V.SensorParameterID", sql);
+        Assert.Contains("SELECT DISTINCT RD.SensorParameterID", sql);
+        Assert.Contains("FROM dbo.TrnLoggerRawDtl RD", sql);
+        Assert.Contains("S.Aktif = 1 AND P.Aktif = 1", sql);
         Assert.Contains("ORDER BY Bucket DESC", sql);
         Assert.Contains("ORDER BY Bucket ASC", IotHistoryPivot.Sql(true));
     }
