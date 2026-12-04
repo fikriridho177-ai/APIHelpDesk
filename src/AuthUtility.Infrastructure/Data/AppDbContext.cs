@@ -437,6 +437,7 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<SnsHeader>(entity =>
         {
             entity.ToTable("TrnSnsHeader");
+            entity.Property(x => x.PersilSumber).HasMaxLength(20);
             entity.Property(x => x.LuasHa).HasPrecision(18, 4);
             entity.HasOne(x => x.Jenis).WithMany().HasForeignKey(x => x.JenisId);
             entity.HasOne(x => x.Blok).WithMany().HasForeignKey(x => x.BlokId);
@@ -756,6 +757,8 @@ public class AppDbContext : DbContext
             entity.HasIndex(x => x.CreatedByUserId);
             entity.Property(x => x.LayerName).HasMaxLength(200).IsRequired();
             entity.Property(x => x.Operation).HasMaxLength(10).IsRequired();
+            entity.Property(x => x.ActionType).HasMaxLength(20).HasDefaultValue("EDIT_FEATURE");
+            entity.Property(x => x.LayerType).HasMaxLength(6).HasDefaultValue("VECTOR");
             entity.Property(x => x.TargetFeatureId).HasMaxLength(100);
             entity.Property(x => x.FeatureGeojson).HasColumnType("jsonb");
             entity.Property(x => x.Properties).HasColumnType("jsonb");
