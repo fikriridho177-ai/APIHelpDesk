@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Text;
 using System.Text.Json;
 using AuthUtility.Api.Sensus;
 using AuthUtility.Application.DTOs.Sensus;
@@ -8,6 +9,8 @@ using AuthUtility.Infrastructure.Data;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata;
+using Npgsql;
 
 namespace AuthUtility.Api.Controllers;
 
@@ -202,86 +205,147 @@ public class SensusMobileController(
             })
             .ToList();
 
-        await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync() : null;
-
-        var header = existing ?? new SnsHeader { ClientUuid = body.ClientUuid, PetugasUserId = userId };
-        var fromStatus = existing?.Status;
-        var persilId = persil.PersilId ?? body.PersilId.Trim();
-        var samePersil = existing != null && header.PersilSumber == source.Key && header.PersilId == persilId;
-        if (existing != null && !samePersil)
-            SensusBusinessContext.Apply(header,new SnsBusinessInput{JenisForm=jenisForm},null);
-
-        header.JenisId = isParcel ? null : selectedKinds.Single().Id;
-        header.PersilSumber = source.Key;
-        header.PersilId = persilId;
-        header.PersilKode = persil.Kode;
-        header.KodeWilayah = ResolveLocationCode(persil.Wilayah, body.KodeWilayah, samePersil ? header.KodeWilayah : null);
-        header.KodeAfdeling = ResolveLocationCode(persil.Afdeling, body.KodeAfdeling, samePersil ? header.KodeAfdeling : null);
-        header.Komoditas = source.Komoditas;
-        header.BlokId = null;
-        header.TanggalSensus = body.TanggalSensus;
-        header.JumlahPokokSampel = body.JumlahPokokSampel;
-        // No parcel-wide unique attacked-tree count can be inferred by summing HPT counts.
-        header.JumlahPokokTerserang = isParcel ? 0 : body.JumlahPokokTerserang;
-        header.Latitude = body.Latitude;
-        header.Longitude = body.Longitude;
-        header.Catatan = body.Catatan?.Trim();
-        header.DeviceInfo = body.DeviceInfo?.Trim();
-        SensusBusinessContext.Apply(header,body.Business,persil.Sensus);
-        header.Status = SnsStatus.Submitted;
-        header.SubmittedAt = DateTime.UtcNow;
-
-        var hptDetails=hptInputs.Select(input=>
+        try
         {
-            var kind=selectedKinds.Single(x=>x.Id==input.HptId);
-            var child=new SnsHptDetail{HptId=input.HptId,Hpt=kind,JumlahSerangan=input.JumlahSerangan,
-                Persentase=SensusParcelHpt.Percentage(input.JumlahSerangan,header.JumlahPokokSampel)};
-            var observation=SensusParcelHpt.ForHpt(header,child);
-            observation.Details=details.Where(d=>d.Parameter?.JenisId==kind.Id).ToList();
-            child.HasilEvaluasi=JsonSerializer.Serialize(SensusHptEvaluation.Evaluate(observation));
-            child.Hpt=null; // Master entities are read-only snapshots, never inserted with the child.
-            return child;
-        }).ToList();
-        details.ForEach(d=>d.Parameter=null);
+            await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync() : null;
 
-        if (existing != null)
-        {
-            db.SnsDetails.RemoveRange(existing.Details);
-            db.SnsHptDetails.RemoveRange(existing.HptDetails);
-            db.SnsFotos.RemoveRange(existing.Fotos);
-            header.UpdatedAt = DateTime.UtcNow;
+            var header = existing ?? new SnsHeader { ClientUuid = body.ClientUuid, PetugasUserId = userId };
+            var fromStatus = existing?.Status;
+            var persilId = persil.PersilId ?? body.PersilId.Trim();
+            var samePersil = existing != null && header.PersilSumber == source.Key && header.PersilId == persilId;
+            if (existing != null && !samePersil)
+                SensusBusinessContext.Apply(header,new SnsBusinessInput{JenisForm=jenisForm},null);
+
+            header.JenisId = isParcel ? null : selectedKinds.Single().Id;
+            header.PersilSumber = source.Key;
+            header.PersilId = persilId;
+            header.PersilKode = persil.Kode;
+            header.KodeWilayah = ResolveLocationCode(persil.Wilayah, body.KodeWilayah, samePersil ? header.KodeWilayah : null);
+            header.KodeAfdeling = ResolveLocationCode(persil.Afdeling, body.KodeAfdeling, samePersil ? header.KodeAfdeling : null);
+            header.Komoditas = source.Komoditas;
+            header.BlokId = null;
+            header.TanggalSensus = body.TanggalSensus;
+            header.JumlahPokokSampel = body.JumlahPokokSampel;
+            // No parcel-wide unique attacked-tree count can be inferred by summing HPT counts.
+            header.JumlahPokokTerserang = isParcel ? 0 : body.JumlahPokokTerserang;
+            header.Latitude = body.Latitude;
+            header.Longitude = body.Longitude;
+            header.Catatan = body.Catatan?.Trim();
+            header.DeviceInfo = body.DeviceInfo?.Trim();
+            SensusBusinessContext.Apply(header,body.Business,persil.Sensus);
+            header.Status = SnsStatus.Submitted;
+            header.SubmittedAt = DateTime.UtcNow;
+
+            var hptDetails=hptInputs.Select(input=>
+            {
+                var kind=selectedKinds.Single(x=>x.Id==input.HptId);
+                var child=new SnsHptDetail{HptId=input.HptId,Hpt=kind,JumlahSerangan=input.JumlahSerangan,
+                    Persentase=SensusParcelHpt.Percentage(input.JumlahSerangan,header.JumlahPokokSampel)};
+                var observation=SensusParcelHpt.ForHpt(header,child);
+                observation.Details=details.Where(d=>d.Parameter?.JenisId==kind.Id).ToList();
+                child.HasilEvaluasi=JsonSerializer.Serialize(SensusHptEvaluation.Evaluate(observation));
+                child.Hpt=null; // Master entities are read-only snapshots, never inserted with the child.
+                return child;
+            }).ToList();
+            details.ForEach(d=>d.Parameter=null);
+
+            if (existing != null)
+            {
+                db.SnsDetails.RemoveRange(existing.Details);
+                db.SnsHptDetails.RemoveRange(existing.HptDetails);
+                db.SnsFotos.RemoveRange(existing.Fotos);
+                header.UpdatedAt = DateTime.UtcNow;
+            }
+            else
+            {
+                db.SnsHeaders.Add(header);
+            }
+
+            await db.SaveChangesAsync();
+
+            // Nomor sensus: SNS-yyMMdd-000123
+            header.SensusNo ??= $"SNS-{DateTime.UtcNow.AddHours(7):yyMMdd}-{header.Id:D6}";
+
+            details.ForEach(x => x.HeaderId = header.Id);
+            hptDetails.ForEach(x => x.HeaderId = header.Id);
+            fotos.ForEach(x => x.HeaderId = header.Id);
+            db.SnsDetails.AddRange(details);
+            db.SnsHptDetails.AddRange(hptDetails);
+            db.SnsFotos.AddRange(fotos);
+
+            db.SnsLogs.Add(new SnsLog
+            {
+                HeaderId = header.Id,
+                UserId = userId,
+                Action = existing == null ? "SUBMIT" : "RESUBMIT",
+                FromStatus = fromStatus,
+                ToStatus = SnsStatus.Submitted,
+                Note = existing == null ? "Dikirim dari Android." : "Dikirim ulang setelah revisi."
+            });
+
+            await db.SaveChangesAsync();
+            if(tx!=null) await tx.CommitAsync();
+
+            return Ok(new SnsMobileSubmitResponse(header.Id, header.SensusNo, header.ClientUuid, header.Status, false, "Sensus berhasil dikirim."));
         }
-        else
+        catch (DbUpdateException error) when (error.InnerException is PostgresException
+            { SqlState: PostgresErrorCodes.StringDataRightTruncation })
         {
-            db.SnsHeaders.Add(header);
+            // Transaksi sudah dilepas sebelum membaca skema pada koneksi API yang sama.
+            logger.LogError(error, "Nilai sensus melebihi batas kolom. Sumber {PersilSumber}.", source.Key);
+            return await ExplainStringLengthError(error);
+        }
+    }
+
+    private sealed record StringColumn(string ColumnName, int MaxLength);
+
+    private async Task<IActionResult> ExplainStringLengthError(DbUpdateException error)
+    {
+        try
+        {
+            var violations = new HashSet<string>();
+            foreach (var entry in error.Entries)
+            {
+                var table = entry.Metadata.GetTableName();
+                if (table is null) continue;
+                var schema = entry.Metadata.GetSchema();
+                var store = StoreObjectIdentifier.Table(table, schema);
+                var columns = await db.Database.SqlQuery<StringColumn>($"""
+                    SELECT attname::text AS "ColumnName", atttypmod - 4 AS "MaxLength"
+                    FROM pg_catalog.pg_attribute
+                    WHERE attrelid = to_regclass(CASE WHEN CAST({schema} AS text) IS NULL
+                        THEN quote_ident({table})
+                        ELSE quote_ident({schema}) || '.' || quote_ident({table}) END)
+                      AND atttypid IN ('varchar'::regtype, 'bpchar'::regtype)
+                      AND atttypmod >= 4 AND attnum > 0 AND NOT attisdropped
+                    """).ToDictionaryAsync(row => row.ColumnName, row => row.MaxLength);
+
+                foreach (var property in entry.Properties)
+                {
+                    var column = property.Metadata.GetColumnName(store);
+                    if (column is null || property.CurrentValue is not string value ||
+                        !columns.TryGetValue(column, out var maxLength)) continue;
+                    var length = value.EnumerateRunes().Count();
+                    if (length > maxLength)
+                        violations.Add($"{table}.{column} ({length} karakter, batas {maxLength})");
+                }
+            }
+
+            if (violations.Count > 0)
+                return StatusCode(StatusCodes.Status422UnprocessableEntity, new
+                {
+                    message = $"Sensus belum tersimpan. Nilai melebihi batas kolom di database {db.Database.GetDbConnection().Database}: {string.Join(", ", violations)}."
+                });
+        }
+        catch (Exception diagnosticError) when (diagnosticError is DbException or InvalidOperationException)
+        {
+            logger.LogWarning(diagnosticError, "Gagal membaca batas kolom sensus.");
         }
 
-        await db.SaveChangesAsync();
-
-        // Nomor sensus: SNS-yyMMdd-000123
-        header.SensusNo ??= $"SNS-{DateTime.UtcNow.AddHours(7):yyMMdd}-{header.Id:D6}";
-
-        details.ForEach(x => x.HeaderId = header.Id);
-        hptDetails.ForEach(x => x.HeaderId = header.Id);
-        fotos.ForEach(x => x.HeaderId = header.Id);
-        db.SnsDetails.AddRange(details);
-        db.SnsHptDetails.AddRange(hptDetails);
-        db.SnsFotos.AddRange(fotos);
-
-        db.SnsLogs.Add(new SnsLog
+        return StatusCode(StatusCodes.Status422UnprocessableEntity, new
         {
-            HeaderId = header.Id,
-            UserId = userId,
-            Action = existing == null ? "SUBMIT" : "RESUBMIT",
-            FromStatus = fromStatus,
-            ToStatus = SnsStatus.Submitted,
-            Note = existing == null ? "Dikirim dari Android." : "Dikirim ulang setelah revisi."
+            message = "Sensus belum tersimpan karena salah satu nilai melebihi panjang kolom database. Periksa log API untuk detailnya."
         });
-
-        await db.SaveChangesAsync();
-        if(tx!=null) await tx.CommitAsync();
-
-        return Ok(new SnsMobileSubmitResponse(header.Id, header.SensusNo, header.ClientUuid, header.Status, false, "Sensus berhasil dikirim."));
     }
 
     [HttpGet("mine")]
