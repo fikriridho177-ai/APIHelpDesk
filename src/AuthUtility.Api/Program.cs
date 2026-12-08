@@ -98,6 +98,30 @@ builder.Services.Configure<IotMqttOptions>(options =>
     options.Username = builder.Configuration["MQTT_USERNAME"] ?? section["Username"] ?? "";
     options.Password = builder.Configuration["MQTT_PASSWORD"] ?? section["Password"] ?? "";
     options.TopicPrefix = builder.Configuration["MQTT_TOPIC_PREFIX"] ?? section["TopicPrefix"] ?? "rsup/wad";
+
+    // Device MQTT -> kode logger MyKTTATest (opsional). Contoh appsettings:
+    //   "IoT": { "Mqtt": { "LegacyLoggerMap": { "AWLCR-MEGA2560-001": "AWLC-PKB-001" } } }
+    // atau env IOT_LEGACY_LOGGER_MAP="AWLCR-MEGA2560-001=AWLC-PKB-001;...".
+    foreach (var child in section.GetSection("LegacyLoggerMap").GetChildren())
+    {
+        if (!string.IsNullOrWhiteSpace(child.Key) && !string.IsNullOrWhiteSpace(child.Value))
+            options.LegacyLoggerMap[child.Key.Trim()] = child.Value.Trim();
+    }
+
+    var legacyMap = builder.Configuration["IOT_LEGACY_LOGGER_MAP"];
+    if (!string.IsNullOrWhiteSpace(legacyMap))
+    {
+        foreach (var pair in legacyMap.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var separator = pair.IndexOf('=');
+            if (separator <= 0) continue;
+
+            var deviceId = pair[..separator].Trim();
+            var loggerCode = pair[(separator + 1)..].Trim();
+            if (deviceId.Length > 0 && loggerCode.Length > 0)
+                options.LegacyLoggerMap[deviceId] = loggerCode;
+        }
+    }
 });
 builder.Services.AddSingleton<MqttBridgeService>();
 builder.Services.AddSingleton<IIotMqttPublisher>(sp => sp.GetRequiredService<MqttBridgeService>());
@@ -147,9 +171,12 @@ builder.Services.AddScoped<AuthUtility.Api.Gis.PersilMasterSyncService>();
 builder.Services.AddHostedService<AuthUtility.Api.Gis.PersilMasterSyncHostedService>();
 builder.Services.AddSingleton<AuthUtility.Api.Gis.GisWebGisPublisher>();
 
-// Database MyKTTATest (SQL Server) - hanya dibaca, data sensor ECS Monitoring (akses WAD)
+// Database MyKTTATest (SQL Server) - data sensor ECS Monitoring (akses WAD).
+// Dibaca untuk monitoring; ditulis hanya oleh ingest logger legacy
+// (endpoint SaveData dan jembatan MQTT) ke tabel TrnLoggerRaw*.
 builder.Services.AddDbContext<MyKTTATestDbContext>(options =>
     options.UseSqlServer(SqlServerConnectionString.Get(builder.Configuration, "MyKTTATestConnection")));
+builder.Services.AddScoped<LegacyLoggerDataStore>();
 
 builder.Services.AddScoped<
     IPasswordHasher<UtlUser>,

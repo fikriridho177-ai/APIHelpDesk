@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -18,6 +19,13 @@ public sealed class IotMqttOptions
     public string Username { get; set; } = "";
     public string Password { get; set; } = "";
     public string TopicPrefix { get; set; } = "rsup/wad";
+
+    // Pemetaan device MQTT -> kode logger MyKTTATest. Bila diisi, telemetri
+    // mentah (TMAK_DISTANCE, RAIN_TIP, ...) ikut disimpan ke TrnLoggerRawHdr
+    // sehingga kalibrasi bulanan vw_WadLoggerKalibrasi berlaku.
+    public Dictionary<string, string> LegacyLoggerMap { get; set; } =
+        new(StringComparer.OrdinalIgnoreCase);
+
     public bool Enabled => !string.IsNullOrWhiteSpace(BrokerUrl);
 }
 
@@ -345,6 +353,114 @@ public sealed class MqttBridgeService(
 
         await ConfirmWaitingOtaAsync(db, device, device.LastFirmwareVersion, now);
         await db.SaveChangesAsync();
+
+        await TryIngestLegacyRawAsync(scope.ServiceProvider, deviceId, json.RootElement, payload);
+    }
+
+    /// <summary>
+    /// Meneruskan telemetri mentah ke tabel raw logger (MyKTTATest) bila device
+    /// dipetakan ke kode logger. Firmware mengirim nilai mentah (jarak cm, pulsa
+    /// tipping bucket); konversi memakai kalibrasi bulanan di DB.
+    /// </summary>
+    private async Task TryIngestLegacyRawAsync(
+        IServiceProvider services,
+        string mqttDeviceId,
+        JsonElement root,
+        string payload)
+    {
+        if (!_options.LegacyLoggerMap.TryGetValue(mqttDeviceId, out var loggerCode)
+            || string.IsNullOrWhiteSpace(loggerCode))
+            return;
+
+        var tsRaw = ReadString(root, "ts", "timestamp");
+        if (string.IsNullOrWhiteSpace(tsRaw)
+            || !LegacyLoggerDataStore.TryParseDeviceTimestamp(tsRaw, out var sensorTime))
+        {
+            logger.LogWarning(
+                "Telemetri {DeviceId} tanpa timestamp valid; data mentah tidak diteruskan ke logger {LoggerCode}.",
+                mqttDeviceId,
+                loggerCode);
+            return;
+        }
+
+        var data = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        CopyNumber(root, data, "TMAK_DISTANCE", "ds", "distance_cm");
+        CopyNumber(root, data, "RAIN_TIP", "tc", "tip_count");
+        CopyNumber(root, data, "TEMPERATURE", "tp", "temperature", "temp_c");
+        CopyNumber(root, data, "HUMIDITY", "hm", "humidity", "hum_pct");
+        CopyNumber(root, data, "SOIL_MOISTURE", "sm", "soil_moisture", "soil_pct");
+        if (data.Count == 0) return;
+
+        var status = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        foreach (var code in data.Keys)
+            status[code] = JsonSerializer.SerializeToElement("OK");
+
+        var request = new LegacySaveRequest
+        {
+            Logger = new LegacySaveLoggerRef { Code = loggerCode.Trim() },
+            Ts = tsRaw,
+            Data = data,
+            Status = status,
+            Device = new LegacySaveDeviceInfo
+            {
+                Rssi = ReadInt(root, "rs", "rssi"),
+                Wifi = true,
+                Mqtt = true,
+                Uptime = ReadLong(root, "up", "uptime_sec", "uptimeSeconds", "uptime"),
+            },
+            Ket = $"MQTT {mqttDeviceId}"
+        };
+
+        try
+        {
+            var store = services.GetRequiredService<LegacyLoggerDataStore>();
+            var outcome = await store.SaveAsync(request, sensorTime, payload, CancellationToken.None);
+            if (outcome is null)
+                logger.LogWarning(
+                    "Logger legacy {LoggerCode} untuk device MQTT {DeviceId} tidak ditemukan atau tidak aktif; data mentah tidak disimpan.",
+                    loggerCode,
+                    mqttDeviceId);
+            else
+                logger.LogDebug(
+                    "Data mentah {DeviceId} disimpan ke logger {LoggerCode}: {Action} RawID {RawId}.",
+                    mqttDeviceId,
+                    loggerCode,
+                    outcome.Action,
+                    outcome.RawId);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(
+                ex,
+                "Gagal menyimpan data mentah MQTT {DeviceId} ke logger {LoggerCode}.",
+                mqttDeviceId,
+                loggerCode);
+        }
+    }
+
+    private static void CopyNumber(
+        JsonElement root,
+        Dictionary<string, JsonElement> data,
+        string parameterCode,
+        params string[] keys)
+    {
+        foreach (var key in keys)
+        {
+            if (!root.TryGetProperty(key, out var value)) continue;
+
+            if (value.ValueKind == JsonValueKind.Number)
+            {
+                data[parameterCode] = value.Clone();
+                return;
+            }
+
+            if (value.ValueKind == JsonValueKind.String
+                && decimal.TryParse(value.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
+            {
+                data[parameterCode] = JsonSerializer.SerializeToElement(parsed);
+                return;
+            }
+        }
     }
 
     private async Task ApplyOtaStatusAsync(string mqttDeviceId, string payload)

@@ -81,11 +81,25 @@ public static class WadBlangkoService
         return output.ToArray();
     }
 
-    public static string FileName(int year, int month) =>
-        $"Blangko Curah Hujan {MonthNames[month]} {year}.xlsx";
+    public static string MonthLabel(int month) => MonthNames[month];
 
-    public static string FileName(string kind, int year, int month) =>
-        $"Blangko {kind} {MonthNames[month]} {year}.xlsx";
+    public static string FileName(int year, int month, string? titik = null) =>
+        $"Blangko Curah Hujan {MonthNames[month]} {year}{TitikSuffix(titik)}.xlsx";
+
+    public static string FileName(string kind, int year, int month, string? titik = null) =>
+        $"Blangko {kind} {MonthNames[month]} {year}{TitikSuffix(titik)}.xlsx";
+
+    // Rentang harian/mingguan memakai label periode bebas (mis. "04 Desember 2026").
+    public static string FileName(string kind, string periodLabel, string? titik = null) =>
+        $"Blangko {kind} {periodLabel}{TitikSuffix(titik)}.xlsx";
+
+    public static string FileNameAnnual(int year) =>
+        $"Rekap TMAT, TMAK & Curah Hujan {year}.xlsx";
+
+    private static string TitikSuffix(string? titik) =>
+        string.IsNullOrWhiteSpace(titik)
+            ? ""
+            : $" - {Regex.Replace(titik.Trim(), @"[\\/:*?""<>|]", "-")}";
 
     // TMAK: empat kolom pengamatan mingguan (tanggal baris 6, nilai per lokasi
     // mulai baris 7). Lokasi dicocokkan dengan kode blok pada view TMAK.
@@ -258,6 +272,230 @@ public static class WadBlangkoService
         }
 
         return output.ToArray();
+    }
+
+    // Rekap tahunan resmi: satu berkas gabungan berisi Curah Hujan bulanan,
+    // TMAK per periode, dan TMAT manual per periode. Nilai periodik memakai
+    // aturan blangko bulanan: pengamatan terakhir pada tanggal 1–15 / 16–31.
+    // Formula, grafik, dan tanda tangan template tetap seperti aslinya.
+    public static byte[] BuildRekapTahunan(
+        Stream template,
+        int year,
+        IReadOnlyCollection<string> gauges,
+        IReadOnlyCollection<RainRow> rainRows,
+        IReadOnlyCollection<TmakRow> tmakRows,
+        IReadOnlyCollection<TmatRow> tmatRows)
+    {
+        using var output = new MemoryStream();
+        template.CopyTo(output);
+        output.Position = 0;
+
+        using (var document = SpreadsheetDocument.Open(output, true))
+        {
+            var workbookPart = document.WorkbookPart
+                ?? throw new InvalidDataException("Template rekap tidak memiliki workbook.");
+            PrepareWorkbook(workbookPart.Workbook);
+            var shared = workbookPart.SharedStringTablePart?.SharedStringTable;
+
+            FillAnnualRain(workbookPart, gauges, rainRows, year);
+            FillAnnualTmak(workbookPart, shared, tmakRows, year);
+            FillAnnualTmat(workbookPart, shared, tmatRows, year);
+            SetYearLabel(workbookPart, "From TMAT Manual Bulanan", "D5", year);
+            SetYearLabel(workbookPart, "TMAK Per Bulan", "C4", year);
+
+            workbookPart.Workbook.Save();
+        }
+
+        return output.ToArray();
+    }
+
+    // Curah Hujan: total mm dan jumlah hari hujan per bulan untuk gauge utama
+    // tiap wilayah (sama dengan blangko bulanan) serta kolom KM9.
+    private static void FillAnnualRain(
+        WorkbookPart workbookPart,
+        IReadOnlyCollection<string> gauges,
+        IReadOnlyCollection<RainRow> rows,
+        int year)
+    {
+        var worksheet = FindWorksheet(workbookPart, "Curah Hujan");
+        if (worksheet == null) return;
+        SetText(worksheet, "C4", $"TAHUN {year}");
+
+        var columns = new (int TotalColumn, int DaysColumn, Func<string, bool> Match)[]
+        {
+            (3, 4, pos => pos.StartsWith("W1-", StringComparison.OrdinalIgnoreCase)),
+            (5, 6, pos => pos.StartsWith("W2-", StringComparison.OrdinalIgnoreCase)),
+            (7, 8, pos => pos.StartsWith("W3-", StringComparison.OrdinalIgnoreCase)),
+            (9, 10, pos => pos.StartsWith("W4-", StringComparison.OrdinalIgnoreCase)),
+            (11, 12, IsKm9Gauge),
+        };
+
+        foreach (var (totalColumn, daysColumn, match) in columns)
+        {
+            var gauge = gauges
+                .Where(match)
+                .OrderBy(pos => pos, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault();
+            if (gauge == null) continue;
+
+            var series = rows
+                .Where(row => string.Equals(row.Pos, gauge, StringComparison.OrdinalIgnoreCase)
+                    && row.Tanggal.Year == year)
+                .ToList();
+            for (var month = 1; month <= 12; month += 1)
+            {
+                var monthRows = series.Where(row => row.Tanggal.Month == month).ToList();
+                if (monthRows.Count == 0) continue;
+
+                var total = monthRows.Sum(row => (row.Pagi ?? 0m) + (row.Sore ?? 0m));
+                var rainyDays = monthRows
+                    .GroupBy(row => row.Tanggal.Day)
+                    .Count(group => group.Sum(row => (row.Pagi ?? 0m) + (row.Sore ?? 0m)) > 0m);
+                var rowIndex = 8 + month - 1;
+                SetNumber(worksheet, $"{ColumnLetter(totalColumn)}{rowIndex}", total);
+                SetNumber(worksheet, $"{ColumnLetter(daysColumn)}{rowIndex}", rainyDays);
+            }
+        }
+
+        worksheet.Save();
+    }
+
+    private static void FillAnnualTmak(
+        WorkbookPart workbookPart,
+        SharedStringTable? shared,
+        IReadOnlyCollection<TmakRow> readings,
+        int year)
+    {
+        var worksheet = FindWorksheet(workbookPart, "TMAK Per Priode");
+        if (worksheet == null) return;
+        SetText(worksheet, "C4", $"TAHUN {year}");
+
+        var yearRows = readings.Where(row => row.Tanggal.Year == year).ToList();
+        var candidates = yearRows
+            .Select(row => row.Pos)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(pos => pos, StringComparer.OrdinalIgnoreCase)
+            .Select(pos => (Pos: pos, Tokens: Tokens(pos)))
+            .ToList();
+
+        var empty = 0;
+        for (var rowIndex = 7; rowIndex <= 60; rowIndex += 1)
+        {
+            var label = ReadCellText(worksheet, $"B{rowIndex}", shared);
+            if (string.IsNullOrWhiteSpace(label))
+            {
+                empty += 1;
+                if (empty >= 3) break;
+                continue;
+            }
+            empty = 0;
+
+            var pos = BestMatch(label, candidates)?.Pos;
+            if (pos == null) continue;
+            var items = yearRows
+                .Where(item => string.Equals(item.Pos, pos, StringComparison.OrdinalIgnoreCase))
+                .Select(item => (item.Tanggal, item.Nilai))
+                .ToList();
+            WriteAnnualCells(worksheet, rowIndex, 5, items);
+        }
+
+        worksheet.Save();
+    }
+
+    private static void FillAnnualTmat(
+        WorkbookPart workbookPart,
+        SharedStringTable? shared,
+        IReadOnlyCollection<TmatRow> readings,
+        int year)
+    {
+        var worksheet = FindWorksheet(workbookPart, "Fom TMAT Manual Priode");
+        if (worksheet == null) return;
+        SetText(worksheet, "D5", $"TAHUN {year}");
+
+        var yearRows = readings.Where(row => row.Tanggal.Year == year).ToList();
+        var candidates = yearRows
+            .Select(row => row.Pos)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(pos => (Pos: pos, Tokens: Tokens(StripRegion(pos))))
+            .OrderBy(item => item.Pos, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var empty = 0;
+        for (var rowIndex = 9; rowIndex <= 140; rowIndex += 1)
+        {
+            var labelRill = ReadCellText(worksheet, $"C{rowIndex}", shared);
+            var labelSk = ReadCellText(worksheet, $"D{rowIndex}", shared);
+            if (string.IsNullOrWhiteSpace(labelRill) && string.IsNullOrWhiteSpace(labelSk))
+            {
+                empty += 1;
+                if (empty >= 3) break;
+                continue;
+            }
+            empty = 0;
+
+            var pos = MatchRow(labelRill, labelSk, candidates);
+            if (pos == null) continue;
+            var items = yearRows
+                .Where(item => string.Equals(item.Pos, pos, StringComparison.OrdinalIgnoreCase))
+                .Select(item => (item.Tanggal, item.Nilai))
+                .ToList();
+            WriteAnnualCells(worksheet, rowIndex, 8, items);
+        }
+
+        worksheet.Save();
+    }
+
+    private static void WriteAnnualCells(
+        Worksheet worksheet,
+        int rowIndex,
+        int firstColumn,
+        List<(DateTime Tanggal, decimal? Nilai)> items)
+    {
+        for (var month = 1; month <= 12; month += 1)
+        {
+            var baseColumn = firstColumn + (month - 1) * 2;
+            WriteAnnualPeriod(worksheet, rowIndex, baseColumn, items, month, 1, 15);
+            WriteAnnualPeriod(worksheet, rowIndex, baseColumn + 1, items, month, 16, 31);
+        }
+    }
+
+    private static void WriteAnnualPeriod(
+        Worksheet worksheet,
+        int rowIndex,
+        int column,
+        List<(DateTime Tanggal, decimal? Nilai)> items,
+        int month,
+        int fromDay,
+        int toDay)
+    {
+        var pick = items
+            .Where(item => item.Nilai != null
+                && item.Tanggal.Month == month
+                && item.Tanggal.Day >= fromDay
+                && item.Tanggal.Day <= toDay)
+            .OrderByDescending(item => item.Tanggal)
+            .ThenByDescending(item => item.Nilai)
+            .FirstOrDefault();
+        if (pick.Nilai == null) return;
+        SetNumber(worksheet, $"{ColumnLetter(column)}{rowIndex}", pick.Nilai);
+    }
+
+    private static void SetYearLabel(WorkbookPart workbookPart, string sheetName, string address, int year)
+    {
+        var worksheet = FindWorksheet(workbookPart, sheetName);
+        if (worksheet == null) return;
+        SetText(worksheet, address, $"TAHUN {year}");
+        worksheet.Save();
+    }
+
+    private static string StripRegion(string pos) =>
+        Regex.Replace(pos, @"^W\d+-", "", RegexOptions.IgnoreCase);
+
+    // Kolom KM9 pada rekap curah hujan memakai gauge pos KM9/KIN bila ada.
+    private static bool IsKm9Gauge(string pos)
+    {
+        if (pos.StartsWith("KI", StringComparison.OrdinalIgnoreCase)) return true;
+        return Regex.IsMatch(pos, @"KM\s*-?\s*0?9(?!\d)", RegexOptions.IgnoreCase);
     }
 
     private static void WritePeriod(

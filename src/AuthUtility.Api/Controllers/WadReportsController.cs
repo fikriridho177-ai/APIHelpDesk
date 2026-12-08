@@ -90,6 +90,121 @@ public class WadReportsController(
         return Ok(new { module = normalizedModule, total = items.Count, items });
     }
 
+    // Master projek WAD: CRUD langsung dari halaman Projek WAD.
+    // Modul dikunci ke PROJECT agar master bangunan/patok tidak ikut berubah.
+    [HttpPost("objects")]
+    public async Task<IActionResult> CreateObject([FromBody] WadObjectInput input, CancellationToken ct)
+    {
+        if (!await HasPermission("WAD_ECS_PROJEK", MenuPermission.Create)) return Forbid();
+
+        var error = ValidateObject(input);
+        if (error != null) return BadRequest(new { message = error });
+
+        var code = input.Code.Trim();
+        var duplicate = await db.WadObjects.AnyAsync(
+            x => x.Module == WadReportModule.Project && x.Active && x.Code.ToLower() == code.ToLower(), ct);
+        if (duplicate) return BadRequest(new { message = "Kode projek sudah dipakai." });
+
+        var maxSort = await db.WadObjects
+            .Where(x => x.Module == WadReportModule.Project)
+            .Select(x => (int?)x.SortOrder)
+            .MaxAsync(ct) ?? 0;
+
+        var entity = new WadObject
+        {
+            Module = WadReportModule.Project,
+            ObjectType = "PROJEK",
+            Code = code,
+            SortOrder = maxSort + 1,
+            IsDemo = false,
+            CreatedAt = DateTime.UtcNow,
+        };
+        ApplyObject(entity, input);
+        db.WadObjects.Add(entity);
+        await db.SaveChangesAsync(ct);
+
+        return Ok(ToObjectDto(entity));
+    }
+
+    [HttpPut("objects/{id:int}")]
+    public async Task<IActionResult> UpdateObject(int id, [FromBody] WadObjectInput input, CancellationToken ct)
+    {
+        if (!await HasPermission("WAD_ECS_PROJEK", MenuPermission.Update)) return Forbid();
+
+        var entity = await db.WadObjects
+            .FirstOrDefaultAsync(x => x.Id == id && x.Module == WadReportModule.Project, ct);
+        if (entity == null) return NotFound(new { message = "Projek tidak ditemukan." });
+
+        var error = ValidateObject(input);
+        if (error != null) return BadRequest(new { message = error });
+
+        var code = input.Code.Trim();
+        var duplicate = await db.WadObjects.AnyAsync(
+            x => x.Module == WadReportModule.Project && x.Active && x.Id != id && x.Code.ToLower() == code.ToLower(), ct);
+        if (duplicate) return BadRequest(new { message = "Kode projek sudah dipakai." });
+
+        ApplyObject(entity, input);
+        await db.SaveChangesAsync(ct);
+
+        return Ok(ToObjectDto(entity));
+    }
+
+    // Hapus projek bersifat nonaktif: baris master disembunyikan dari daftar,
+    // tetapi riwayat laporan dan fotonya tetap utuh.
+    [HttpDelete("objects/{id:int}")]
+    public async Task<IActionResult> DeleteObject(int id, CancellationToken ct)
+    {
+        if (!await HasPermission("WAD_ECS_PROJEK", MenuPermission.Delete)) return Forbid();
+
+        var entity = await db.WadObjects
+            .FirstOrDefaultAsync(x => x.Id == id && x.Module == WadReportModule.Project && x.Active, ct);
+        if (entity == null) return NotFound(new { message = "Projek tidak ditemukan." });
+
+        entity.Active = false;
+        await db.SaveChangesAsync(ct);
+        return NoContent();
+    }
+
+    private static string? ValidateObject(WadObjectInput input)
+    {
+        if (string.IsNullOrWhiteSpace(input.Code)) return "Kode projek wajib diisi.";
+        if (input.Code.Trim().Length > 30) return "Kode projek maksimal 30 karakter.";
+        if (string.IsNullOrWhiteSpace(input.Name)) return "Nama projek wajib diisi.";
+        if (input.Name.Trim().Length > 150) return "Nama projek maksimal 150 karakter.";
+        if (string.IsNullOrWhiteSpace(input.Wilayah)) return "Wilayah wajib diisi.";
+        if (input.Wilayah.Trim().Length > 60) return "Wilayah maksimal 60 karakter.";
+        if (input.Location?.Trim().Length > 200) return "Lokasi maksimal 200 karakter.";
+        if (input.PicName?.Trim().Length > 100) return "Nama PIC maksimal 100 karakter.";
+        if (input.Unit?.Trim().Length > 20) return "Satuan maksimal 20 karakter.";
+        if (input.TargetQty is < 0) return "Target kuantitas tidak boleh negatif.";
+        if (input.StartDate is { } start && input.TargetDate is { } target && target < start)
+            return "Target selesai tidak boleh sebelum tanggal mulai.";
+        return null;
+    }
+
+    private static void ApplyObject(WadObject entity, WadObjectInput input)
+    {
+        entity.Code = input.Code.Trim();
+        entity.Name = input.Name.Trim();
+        entity.Wilayah = input.Wilayah.Trim();
+        entity.Location = Blank(input.Location);
+        entity.PicName = Blank(input.PicName);
+        entity.StartDate = input.StartDate;
+        entity.TargetDate = input.TargetDate;
+        entity.TargetQty = input.TargetQty;
+        entity.Unit = Blank(input.Unit);
+        entity.Active = input.Active;
+    }
+
+    private static string? Blank(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static WadObjectDto ToObjectDto(WadObject x) => new(
+        x.Id, x.Module, x.Code, x.Name, x.ObjectType, x.Wilayah, x.Location,
+        x.ReferenceValueCm, x.AreaHa, x.PicName, x.StartDate, x.TargetDate, x.TargetQty, x.Unit,
+        null, null, null, null, null, null,
+        x.IsDemo, x.MeasurementMethod, x.VerifyDropCm, x.CriticalDropCm);
+
     /* =========================================================
        DAFTAR & DETAIL LAPORAN
     ========================================================= */

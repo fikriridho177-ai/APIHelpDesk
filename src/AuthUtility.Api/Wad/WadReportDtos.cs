@@ -28,6 +28,19 @@ public sealed record WadObjectDto(
     decimal? VerifyDropCm,
     decimal? CriticalDropCm);
 
+// Master projek WAD. Modul dikunci ke PROJECT pada controller.
+public sealed record WadObjectInput(
+    string Code,
+    string Name,
+    string Wilayah,
+    string? Location,
+    string? PicName,
+    DateOnly? StartDate,
+    DateOnly? TargetDate,
+    decimal? TargetQty,
+    string? Unit,
+    bool Active = true);
+
 public sealed record WadReportDto(
     long Id,
     string Module,

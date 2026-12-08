@@ -90,6 +90,38 @@ public static class WadHydrologyReader
         return result;
     }
 
+    public static async Task<List<string>> ReadTmakCodes(
+        MyKTTATestDbContext db,
+        CancellationToken ct)
+    {
+        const string sql = "SELECT DISTINCT RTRIM(KodeBlok) AS Pos FROM vw_ECSMonTmak ORDER BY Pos";
+        var result = new List<string>();
+        foreach (var row in await ReadRowsAsync(db, sql, ct: ct))
+        {
+            var pos = Text(row, 0);
+            if (!string.IsNullOrWhiteSpace(pos)) result.Add(pos);
+        }
+        return result;
+    }
+
+    public static async Task<List<TmatPoint>> ReadTmatCodes(
+        MyKTTATestDbContext db,
+        CancellationToken ct)
+    {
+        const string sql = """
+            SELECT DISTINCT RTRIM(KodePersil) AS Pos, RTRIM(KodeWilayah) AS Wilayah
+            FROM vw_ECSMonTmat
+            ORDER BY Pos
+            """;
+        var result = new List<TmatPoint>();
+        foreach (var row in await ReadRowsAsync(db, sql, ct: ct))
+        {
+            var pos = Text(row, 0);
+            if (!string.IsNullOrWhiteSpace(pos)) result.Add(new TmatPoint(pos, Text(row, 1) ?? "", null, null));
+        }
+        return result;
+    }
+
     public static async Task<List<RainPoint>> ReadRainMonth(
         MyKTTATestDbContext db,
         DateTime start,
