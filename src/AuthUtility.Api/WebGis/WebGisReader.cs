@@ -35,6 +35,9 @@ public sealed partial class WebGisReader : IAsyncDisposable
             Options = "-c default_transaction_read_only=on",
             ApplicationName = "HelpDesk-WebGisReader",
         };
+        // appsettings menyediakan contoh host; jangan mencoba DNS untuk nilai template.
+        if (string.IsNullOrWhiteSpace(builder.Host) ||
+            builder.Host.Equals("<ip-server-gis>", StringComparison.OrdinalIgnoreCase)) return;
         dataSource = NpgsqlDataSource.Create(builder.ConnectionString);
     }
 
@@ -44,7 +47,7 @@ public sealed partial class WebGisReader : IAsyncDisposable
 
     public async Task<(bool Connected, string? Message)> CheckAsync(CancellationToken ct)
     {
-        if (dataSource == null) return (false, "ConnectionStrings:WebGis belum diisi di appsettings API.");
+        if (dataSource == null) return (false, "ConnectionStrings:WebGis belum diisi dengan host PostGIS yang aktif.");
         try
         {
             await using var cmd = dataSource.CreateCommand("SELECT count(*) FROM app.layers");
@@ -58,6 +61,24 @@ public sealed partial class WebGisReader : IAsyncDisposable
     }
 
     /* ---------- Katalog layer (setara listLayers untuk VIEWER) ---------- */
+
+    public sealed record EditableLayer(Guid Id, string Name, string GeometryType, long FeatureCount);
+
+    public async Task<List<EditableLayer>> ListEditableLayersAsync(CancellationToken ct)
+    {
+        await using var cmd = Require().CreateCommand("""
+            SELECT id, name, geometry_type, COALESCE(feature_count, 0)::bigint
+            FROM app.layers
+            WHERE state = 'READY' AND is_visible = true AND layer_type = 'VECTOR'
+              AND geometry_type IS NOT NULL
+            ORDER BY sort_order, created_at, id
+            """);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        var layers = new List<EditableLayer>();
+        while (await reader.ReadAsync(ct))
+            layers.Add(new(reader.GetGuid(0), reader.GetString(1), reader.GetString(2), reader.GetInt64(3)));
+        return layers;
+    }
 
     public async Task<List<JsonObject>> ListLayersAsync(CancellationToken ct)
     {

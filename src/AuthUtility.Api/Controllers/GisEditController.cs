@@ -8,6 +8,7 @@ using AuthUtility.Infrastructure.Data;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace AuthUtility.Api.Controllers;
 
@@ -36,23 +37,20 @@ public partial class GisEditController(
 
     // Katalog layer vektor WebGIS yang boleh dipilih editor.
     [HttpGet("layers")]
-    public async Task<IActionResult> Layers(CancellationToken ct)
+    public async Task<IActionResult> Layers([FromServices] ILogger<GisEditController> logger, CancellationToken ct)
     {
         if (!await CanEditAsync()) return Forbid();
         if (!webGis.Configured) return Ok(new { configured = false, items = Array.Empty<object>() });
 
-        var layers = await webGis.ListLayersAsync(ct);
-        var items = layers
-            .Where(l => l["layerType"]?.GetValue<string>() == "VECTOR")
-            .Select(l => new
-            {
-                id = l["id"]?.GetValue<string>(),
-                name = l["name"]?.GetValue<string>(),
-                geometryType = l["geometryType"]?.GetValue<string>(),
-                featureCount = l["featureCount"]?.GetValue<long>() ?? 0,
-            })
-            .ToList();
-        return Ok(new { configured = true, items });
+        try
+        {
+            return Ok(new { configured = true, items = await webGis.ListEditableLayersAsync(ct) });
+        }
+        catch (NpgsqlException error)
+        {
+            logger.LogWarning(error, "Katalog layer target WebGIS gagal dibaca");
+            return StatusCode(503, new { message = "Layer target WebGIS sementara tidak tersedia. Coba muat ulang katalog." });
+        }
     }
 
     [HttpGet]
@@ -76,7 +74,7 @@ public partial class GisEditController(
             .Take(200)
             .Select(x => new
             {
-                x.Id, x.TicketId, x.LayerId, x.LayerName, x.Operation, x.TargetFeatureId,
+                x.Id, x.TicketId, x.LayerId, x.LayerName, x.Operation, x.TargetFeatureId, x.ActionType, x.LayerType,
                 x.Status, x.PublishState, x.PublishNote, x.ReviewNote,
                 submittedByName = x.SubmittedByName, x.SubmittedAt,
                 reviewedByName = x.ReviewedByName, x.ReviewedAt,
@@ -90,7 +88,15 @@ public partial class GisEditController(
     public async Task<IActionResult> Detail(long id, CancellationToken ct)
     {
         if (!await CanEditAsync()) return Forbid();
-        var row = await db.GisLayerEdits.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
+        var row = await db.GisLayerEdits.AsNoTracking().Where(x => x.Id == id)
+            .Select(x => new
+            {
+                x.Id, x.TicketId, x.LayerId, x.LayerName, x.Operation, x.TargetFeatureId, x.ActionType, x.LayerType,
+                x.FeatureGeojson, x.Properties, x.Status, x.PublishState, x.PublishNote, x.ReviewNote,
+                x.SubmittedByName, x.SubmittedAt, x.ReviewedByName, x.ReviewedAt,
+                x.CreatedByUserId, x.CreatedByName, x.CreatedAt, x.UpdatedAt,
+            })
+            .FirstOrDefaultAsync(ct);
         if (row == null) return NotFound();
         if (row.CreatedByUserId != CurrentUserId && !await CanReviewAsync())
             return Forbid();
@@ -99,6 +105,7 @@ public partial class GisEditController(
         {
             id = row.Id, row.TicketId, layerId = row.LayerId.ToString(), row.LayerName, row.Operation,
             row.TargetFeatureId,
+            row.ActionType, row.LayerType,
             featureGeojson = ParseOrText(row.FeatureGeojson), properties = ParseOrText(row.Properties),
             row.Status, row.PublishState, row.PublishNote, row.ReviewNote,
             row.SubmittedByName, row.SubmittedAt, row.ReviewedByName, row.ReviewedAt,
@@ -156,6 +163,8 @@ public partial class GisEditController(
         if (!IsOwner(row) && !await permissions.IsSuperAdminAsync(User)) return Forbid();
         if (!GisEditStatus.IsDraftable(row.Status))
             return BadRequest(new { message = $"Edit berstatus {row.Status} tidak bisa diubah." });
+        if (row.ActionType != "EDIT_FEATURE")
+            return BadRequest(new { message = "Gunakan formulir layer untuk mengubah draf ini." });
 
         if (!string.IsNullOrWhiteSpace(input.Operation))
         {
@@ -245,8 +254,10 @@ public partial class GisEditController(
 
         row.Status = GisEditStatus.Dipublikasikan;
 
-        var outcome = await publisher.ApplyAsync(row.LayerId, row.Operation, row.TargetFeatureId,
-            row.FeatureGeojson, row.Properties, row.Id, ct);
+        var outcome = row.ActionType == "EDIT_FEATURE"
+            ? await publisher.ApplyAsync(row.LayerId, row.Operation, row.TargetFeatureId,
+                row.FeatureGeojson, row.Properties, row.Id, ct)
+            : new PublishOutcome(true, "PUBLISHED", null);
         row.PublishState = outcome.State;
         row.PublishNote = outcome.State == "PUBLISHED" ? null : outcome.Note;
         if (outcome.Published && outcome.Note != null) row.TargetFeatureId = outcome.Note;
@@ -282,6 +293,8 @@ public partial class GisEditController(
         if (row == null) return NotFound();
 
         var reviewer = await CanReviewAsync();
+        if (row.ActionType != "EDIT_FEATURE" && row.Status == GisEditStatus.Dipublikasikan)
+            return BadRequest(new { message = "Layer yang sudah terbit tidak dapat dihapus dari daftar draf." });
         if (!reviewer)
         {
             if (!IsOwner(row)) return Forbid();
@@ -323,17 +336,21 @@ public partial class GisEditController(
     {
         var ticket = await db.LynRequests.AsNoTracking()
             .Where(r => r.Id == ticketId && !LynStatus.Closed.Contains(r.Status))
-            .Select(r => new { r.MenuId, RequestMenuCode = r.Menu!.Code })
+            .Select(r => new { r.MenuId, JenisDivisionId = r.Jenis == null ? (int?)null : r.Jenis.DivisionMenuId })
             .FirstOrDefaultAsync(ct);
         if (ticket == null) return false;
-        if (ticket.RequestMenuCode.StartsWith("LYN_GIS", StringComparison.OrdinalIgnoreCase)) return true;
+        var menus = await db.Menus.AsNoTracking()
+            .Select(m => new { m.Id, m.Code, m.ParentId })
+            .ToDictionaryAsync(m => m.Id, ct);
+        if (ticket.JenisDivisionId is int divisionId &&
+            menus.TryGetValue(divisionId, out var division) &&
+            division.Code.Equals("LYN_GIS", StringComparison.OrdinalIgnoreCase)) return true;
 
-        // jenis permintaan GIS: division menu tiket = LYN_GIS
-        var divisionCode = await db.Menus.AsNoTracking()
-            .Where(m => m.Id == ticket.MenuId)
-            .Select(m => m.Parent != null ? m.Parent.Code : m.Code)
-            .FirstOrDefaultAsync(ct);
-        return string.Equals(divisionCode, "LYN_GIS", StringComparison.OrdinalIgnoreCase);
+        var seen = new HashSet<int>();
+        for (int? id = ticket.MenuId; id is int key && seen.Add(key) && menus.TryGetValue(key, out var menu); id = menu.ParentId)
+            if (menu.Code.Equals("LYN_GIS", StringComparison.OrdinalIgnoreCase) ||
+                menu.Code.StartsWith("LYN_GIS_", StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
     }
 
     private static object? ParseOrText(string? json)

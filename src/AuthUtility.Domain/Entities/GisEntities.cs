@@ -16,6 +16,10 @@ public class GisLayerEdit
 
     // CREATE | UPDATE | DELETE
     public string Operation { get; set; } = "CREATE";
+    public string ActionType { get; set; } = "EDIT_FEATURE";
+    public string LayerType { get; set; } = "VECTOR";
+    public byte[]? RasterFile { get; set; }
+    public byte[]? RasterPreview { get; set; }
     public string? TargetFeatureId { get; set; }
 
     // GeoJSON geometri (kolom jsonb; string mentah, divalidasi service).

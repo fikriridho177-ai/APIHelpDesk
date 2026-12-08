@@ -61,7 +61,7 @@ public partial class PersilReader
         if (region == "NULL") return [];
 
         await using var command = connection.CreateCommand();
-        command.CommandText = $"SELECT DISTINCT {region} AS Wilayah FROM [dbo].[{source.Table}] WHERE {ActiveFilter(columns)} AND {region} IS NOT NULL ORDER BY Wilayah";
+        command.CommandText = $"SELECT DISTINCT {region} AS Wilayah FROM [dbo].[{source.Table}] WHERE {ActiveFilter(source)}{region} IS NOT NULL ORDER BY Wilayah";
         await using var reader = await command.ExecuteReaderAsync();
         var regions = new List<string>();
         while (await reader.ReadAsync()) regions.Add(reader.GetString(0));
@@ -87,7 +87,7 @@ public partial class PersilReader
         var parcelId = FirstText(ColumnText(columns, IdColumns), fallbackId);
 
         await using var command = connection.CreateCommand();
-        var filters = new List<string> { ActiveFilter(columns), $"{parcel} IS NOT NULL" };
+        var filters = new List<string> { $"{parcel} IS NOT NULL" };
         if (!string.IsNullOrWhiteSpace(region))
         {
             filters.Add($"{wilayah} = @region");
@@ -105,7 +105,7 @@ public partial class PersilReader
         }
 
         var top = limit.HasValue ? $"TOP ({limit.Value}) " : "";
-        command.CommandText = $"SELECT {top}* FROM [dbo].[{source.Table}] WHERE {string.Join(" AND ", filters)} ORDER BY {parcel}, {parcelId}";
+        command.CommandText = $"SELECT {top}* FROM [dbo].[{source.Table}] WHERE {ActiveFilter(source)}{string.Join(" AND ", filters)} ORDER BY {parcel}, {parcelId}";
         await using var reader = await command.ExecuteReaderAsync();
         var rows = new List<T>();
         while (await reader.ReadAsync()) rows.Add(map(ReadAll(reader)));
@@ -129,8 +129,8 @@ public partial class PersilReader
         return Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
-    private static string ActiveFilter(HashSet<string> columns) =>
-        columns.Contains("NotActive") ? "[NotActive] = 0" : "1 = 1";
+    private static string ActiveFilter(Source source) =>
+        source.Komoditas == "KELAPA" ? "[NotActive] = 0 AND " : "";
 
     private static string FirstText(params string[] candidates)
     {
