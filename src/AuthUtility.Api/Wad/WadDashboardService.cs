@@ -36,6 +36,28 @@ public static class WadDashboardService
     {
         var logger = await ReadLoggerSummaryAsync(iotDb, ct);
 
+        var iotActive = await db.IotDeviceAgents.AsNoTracking()
+            .CountAsync(x => x.IsActive, ct);
+        var iotOnline = await db.IotDeviceAgents.AsNoTracking()
+            .CountAsync(x => x.IsActive && x.Status == IotDeviceStatus.Online, ct);
+        var iotOffline = Math.Max(0, iotActive - iotOnline);
+
+        if (iotActive > 0)
+        {
+            logger = new WadHubLoggerSummary(
+                logger.Total + iotActive,
+                logger.Active + iotActive,
+                logger.Online + iotOnline,
+                logger.Offline + iotOffline,
+                logger.Internal,
+                logger.Vendor,
+                logger.Parameters,
+                iotActive + logger.Active > 0
+                    ? Math.Round((logger.Online + iotOnline) * 100.0 / (iotActive + logger.Active), 1)
+                    : 0,
+                logger.LastReadingAt);
+        }
+
         var latestRows = await db.WadOverflowLogs
             .FromSqlRaw("""
                 SELECT DISTINCT ON (kode_aset) *
