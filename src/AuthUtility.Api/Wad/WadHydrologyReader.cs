@@ -13,6 +13,8 @@ public static class WadHydrologyReader
     public sealed record TmakPoint(string Pos, decimal? Nilai, DateTime? Tanggal, string? Keterangan);
     public sealed record TmatPoint(string Pos, string Wilayah, decimal? Nilai, DateTime? Tanggal);
     public sealed record RainPoint(string Pos, DateTime Tanggal, decimal? Pagi, decimal? Sore);
+    public sealed record TmakReading(string Pos, DateTime Tanggal, decimal? Nilai);
+    public sealed record TmatReading(string Pos, string Wilayah, DateTime Tanggal, decimal? Nilai);
 
     public static async Task<Dictionary<string, TmakPoint>> ReadLatestTmak(
         MyKTTATestDbContext db,
@@ -70,6 +72,95 @@ public static class WadHydrologyReader
             var pos = Text(row, 0);
             if (pos == null) continue;
             result[pos] = new TmatPoint(pos, Text(row, 1) ?? "", Decimal(row, 2), Date(row, 3));
+        }
+        return result;
+    }
+
+    public static async Task<List<string>> ReadRainGauges(
+        MyKTTATestDbContext db,
+        CancellationToken ct)
+    {
+        const string sql = "SELECT DISTINCT RTRIM(KodePersil) AS Pos FROM vw_ECSMonCurahHujan ORDER BY Pos";
+        var result = new List<string>();
+        foreach (var row in await ReadRowsAsync(db, sql, ct: ct))
+        {
+            var pos = Text(row, 0);
+            if (!string.IsNullOrWhiteSpace(pos)) result.Add(pos);
+        }
+        return result;
+    }
+
+    public static async Task<List<RainPoint>> ReadRainMonth(
+        MyKTTATestDbContext db,
+        DateTime start,
+        DateTime endExclusive,
+        CancellationToken ct)
+    {
+        const string sql = """
+            SELECT RTRIM(KodePersil) AS Pos, Tanggal, Pagi, Sore
+            FROM vw_ECSMonCurahHujan
+            WHERE Tanggal >= @start AND Tanggal < @end
+            ORDER BY Tanggal
+            """;
+
+        var result = new List<RainPoint>();
+        foreach (var row in await ReadRowsAsync(db, sql, ct,
+            ("@start", start), ("@end", endExclusive)))
+        {
+            var pos = Text(row, 0);
+            var date = Date(row, 1);
+            if (pos == null || date == null) continue;
+            result.Add(new RainPoint(pos, date.Value, Decimal(row, 2), Decimal(row, 3)));
+        }
+        return result;
+    }
+
+    public static async Task<List<TmakReading>> ReadTmakMonth(
+        MyKTTATestDbContext db,
+        DateTime start,
+        DateTime endExclusive,
+        CancellationToken ct)
+    {
+        const string sql = """
+            SELECT RTRIM(KodeBlok) AS Pos, Tanggal, Nilai
+            FROM vw_ECSMonTmak
+            WHERE Tanggal >= @start AND Tanggal < @end
+            ORDER BY Tanggal
+            """;
+
+        var result = new List<TmakReading>();
+        foreach (var row in await ReadRowsAsync(db, sql, ct,
+            ("@start", start), ("@end", endExclusive)))
+        {
+            var pos = Text(row, 0);
+            var date = Date(row, 1);
+            if (pos == null || date == null) continue;
+            result.Add(new TmakReading(pos, date.Value, Decimal(row, 2)));
+        }
+        return result;
+    }
+
+    public static async Task<List<TmatReading>> ReadTmatMonth(
+        MyKTTATestDbContext db,
+        DateTime start,
+        DateTime endExclusive,
+        CancellationToken ct)
+    {
+        const string sql = """
+            SELECT RTRIM(KodePersil) AS Pos, RTRIM(KodeWilayah) AS Wilayah, Tanggal, Nilai
+            FROM vw_ECSMonTmat
+            WHERE Tanggal >= @start AND Tanggal < @end
+            ORDER BY Tanggal
+            """;
+
+        var result = new List<TmatReading>();
+        foreach (var row in await ReadRowsAsync(db, sql, ct,
+            ("@start", start), ("@end", endExclusive)))
+        {
+            var pos = Text(row, 0);
+            var date = Date(row, 2);
+            if (pos == null || date == null) continue;
+            result.Add(new TmatReading(pos, Text(row, 1) ?? "", date.Value, Decimal(row, 3)));
         }
         return result;
     }
