@@ -15,7 +15,9 @@ services:
       - "${API_PORT:-5100}:8080"
     volumes:
       - api_firmware:/app/firmware
+      - api_wad_photos:/app/App_Data/wad-photos
     restart: unless-stopped
 
 volumes:
   api_firmware:
+  api_wad_photos:
