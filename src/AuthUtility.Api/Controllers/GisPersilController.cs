@@ -19,6 +19,7 @@ public class GisPersilController(
     IPermissionService permissions) : ControllerBase
 {
     private const string GisMenu = "GIS_PETA";
+    private const string PersilMenu = "WAD_ECS_MASTER_PERSIL";
     private static readonly string[] WadFieldMenus =
     [
         "WAD_ECS_LAHAN_TERGENANG", "WAD_ECS_PENGAMATAN_AIR", "WAD_ECS_SUBSIDEN_GAMBUT",
@@ -68,6 +69,147 @@ public class GisPersilController(
         return Ok(new { items = rows, lastSyncedAt = rows.Select(r => (DateTime?)r.SyncedAt).DefaultIfEmpty().Max() });
     }
 
+    // CRUD master data persil untuk halaman WAD Master.
+    [HttpGet("persil/master")]
+    public async Task<IActionResult> ListMaster(
+        [FromQuery] string? q,
+        [FromQuery] string? wilayah,
+        [FromQuery] string? komoditas,
+        [FromQuery] bool onlyActive = false,
+        CancellationToken ct = default)
+    {
+        if (!await CanReadPersilMasterAsync()) return Forbid();
+
+        var query = db.PersilMasters.AsNoTracking().AsQueryable();
+        if (onlyActive) query = query.Where(x => x.Aktif);
+        if (!string.IsNullOrWhiteSpace(wilayah)) query = query.Where(x => x.KodeWilayah == wilayah.Trim());
+        if (!string.IsNullOrWhiteSpace(komoditas)) query = query.Where(x => x.Komoditas == komoditas.Trim().ToUpperInvariant());
+        if (!string.IsNullOrWhiteSpace(q))
+        {
+            var term = q.Trim().ToLower();
+            query = query.Where(x =>
+                x.KodePersil.ToLower().Contains(term)
+                || (x.NamaPersil != null && x.NamaPersil.ToLower().Contains(term))
+                || (x.Kcb != null && x.Kcb.ToLower().Contains(term))
+                || (x.KodeAfdeling != null && x.KodeAfdeling.ToLower().Contains(term)));
+        }
+
+        var rows = await query
+            .OrderBy(x => x.KodePersil).ThenBy(x => x.Sumber)
+            .Select(x => new PersilMasterDto(
+                x.Id, x.Sumber, x.KodePersil, x.NamaPersil, x.Komoditas,
+                x.KodeWilayah, x.KodeAfdeling, x.KodeDivisi, x.JenisLahan,
+                x.LuasHa, x.JumlahBaris, x.JumlahPohon,
+                x.TglTanam.HasValue ? x.TglTanam.Value.ToString("yyyy-MM-dd") : null,
+                x.Kcb, x.Latitude, x.Longitude, x.StatusLahan, x.Aktif,
+                x.SyncedAt, x.CreatedAt))
+            .ToListAsync(ct);
+
+        return Ok(new { items = rows });
+    }
+
+    [HttpPost("persil/master")]
+    public async Task<IActionResult> CreateMaster([FromBody] PersilMasterInput input, CancellationToken ct)
+    {
+        if (!await CanManagePersilMasterAsync()) return Forbid();
+        if (string.IsNullOrWhiteSpace(input.KodePersil))
+            return BadRequest(new { message = "Kode persil wajib diisi." });
+        if (string.IsNullOrWhiteSpace(input.Sumber))
+            return BadRequest(new { message = "Sumber wajib diisi." });
+
+        var exists = await db.PersilMasters.AnyAsync(
+            x => x.Sumber == input.Sumber.Trim().ToUpperInvariant()
+                 && x.KodePersil == input.KodePersil.Trim(), ct);
+        if (exists)
+            return Conflict(new { message = "Kode persil dengan sumber yang sama sudah ada." });
+
+        var entity = new PersilMaster
+        {
+            Sumber = input.Sumber.Trim().ToUpperInvariant(),
+            KodePersil = input.KodePersil.Trim(),
+            NamaPersil = input.NamaPersil?.Trim(),
+            Komoditas = string.IsNullOrWhiteSpace(input.Komoditas) ? "NANAS" : input.Komoditas.Trim().ToUpperInvariant(),
+            KodeWilayah = input.KodeWilayah?.Trim(),
+            KodeAfdeling = input.KodeAfdeling?.Trim(),
+            KodeDivisi = input.KodeDivisi?.Trim(),
+            JenisLahan = input.JenisLahan?.Trim(),
+            LuasHa = input.LuasHa,
+            JumlahBaris = input.JumlahBaris,
+            JumlahPohon = input.JumlahPohon,
+            Kcb = input.Kcb?.Trim(),
+            Latitude = input.Latitude,
+            Longitude = input.Longitude,
+            StatusLahan = input.StatusLahan?.Trim(),
+            Aktif = true,
+            SyncedAt = DateTime.UtcNow,
+            CreatedAt = DateTime.UtcNow,
+        };
+
+        if (!string.IsNullOrWhiteSpace(input.TglTanam) && DateOnly.TryParse(input.TglTanam, out var plantedCreate))
+            entity.TglTanam = plantedCreate;
+
+        db.PersilMasters.Add(entity);
+        await db.SaveChangesAsync(ct);
+        return Ok(new { id = entity.Id, message = "Persil berhasil ditambahkan." });
+    }
+
+    [HttpPut("persil/master/{id:long}")]
+    public async Task<IActionResult> UpdateMaster(long id, [FromBody] PersilMasterInput input, CancellationToken ct)
+    {
+        if (!await CanManagePersilMasterAsync()) return Forbid();
+
+        var entity = await db.PersilMasters.FindAsync(new object[] { id }, ct);
+        if (entity is null) return NotFound();
+
+        if (string.IsNullOrWhiteSpace(input.KodePersil))
+            return BadRequest(new { message = "Kode persil wajib diisi." });
+
+        var duplicate = await db.PersilMasters.AnyAsync(
+            x => x.Id != id
+                 && x.Sumber == (input.Sumber ?? entity.Sumber).Trim().ToUpperInvariant()
+                 && x.KodePersil == input.KodePersil.Trim(), ct);
+        if (duplicate)
+            return Conflict(new { message = "Kode persil dengan sumber yang sama sudah ada." });
+
+        entity.KodePersil = input.KodePersil.Trim();
+        entity.NamaPersil = input.NamaPersil?.Trim();
+        if (!string.IsNullOrWhiteSpace(input.Sumber))
+            entity.Sumber = input.Sumber.Trim().ToUpperInvariant();
+        if (!string.IsNullOrWhiteSpace(input.Komoditas))
+            entity.Komoditas = input.Komoditas.Trim().ToUpperInvariant();
+        entity.KodeWilayah = input.KodeWilayah?.Trim();
+        entity.KodeAfdeling = input.KodeAfdeling?.Trim();
+        entity.KodeDivisi = input.KodeDivisi?.Trim();
+        entity.JenisLahan = input.JenisLahan?.Trim();
+        entity.LuasHa = input.LuasHa;
+        entity.JumlahBaris = input.JumlahBaris;
+        entity.JumlahPohon = input.JumlahPohon;
+        entity.Kcb = input.Kcb?.Trim();
+        entity.Latitude = input.Latitude;
+        entity.Longitude = input.Longitude;
+        entity.StatusLahan = input.StatusLahan?.Trim();
+        if (!string.IsNullOrWhiteSpace(input.TglTanam) && DateOnly.TryParse(input.TglTanam, out var plantedUpdate))
+            entity.TglTanam = plantedUpdate;
+        entity.UpdatedAt = DateTime.UtcNow;
+
+        await db.SaveChangesAsync(ct);
+        return Ok(new { message = "Persil berhasil diperbarui." });
+    }
+
+    [HttpPatch("persil/master/{id:long}/status")]
+    public async Task<IActionResult> ToggleStatus(long id, [FromBody] PersilStatusInput input, CancellationToken ct)
+    {
+        if (!await CanManagePersilMasterAsync()) return Forbid();
+
+        var entity = await db.PersilMasters.FindAsync(new object[] { id }, ct);
+        if (entity is null) return NotFound();
+
+        entity.Aktif = input.Aktif;
+        entity.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+        return Ok(new { message = input.Aktif ? "Persil diaktifkan." : "Persil dinonaktifkan." });
+    }
+
     // Pemicu manual sync satu arah (SQL Server -> PostgreSQL). Idempotent/upsert.
     [HttpPost("persil/sync")]
     public async Task<IActionResult> SyncPersil([FromQuery] string? sumber, CancellationToken ct)
@@ -100,7 +242,47 @@ public class GisPersilController(
         return false;
     }
 
+    private async Task<bool> CanReadPersilMasterAsync() =>
+        await permissions.IsSuperAdminAsync(User)
+        || await permissions.HasPermissionAsync(User, PersilMenu, MenuPermission.Read)
+        || await permissions.HasPermissionAsync(User, GisMenu, MenuPermission.Read);
+
+    private async Task<bool> CanManagePersilMasterAsync() =>
+        await permissions.IsSuperAdminAsync(User)
+        || await permissions.HasPermissionAsync(User, PersilMenu, MenuPermission.Update)
+        || await permissions.HasPermissionAsync(User, GisMenu, MenuPermission.Update);
+
     private async Task<bool> CanManageAsync() =>
         await permissions.IsSuperAdminAsync(User)
         || await permissions.HasPermissionAsync(User, GisMenu, MenuPermission.Update);
 }
+
+public record PersilMasterDto(
+    long Id, string Sumber, string KodePersil, string? NamaPersil, string Komoditas,
+    string? KodeWilayah, string? KodeAfdeling, string? KodeDivisi, string? JenisLahan,
+    decimal? LuasHa, int? JumlahBaris, int? JumlahPohon,
+    string? TglTanam, string? Kcb,
+    decimal? Latitude, decimal? Longitude, string? StatusLahan,
+    bool Aktif, DateTime SyncedAt, DateTime CreatedAt);
+
+public record PersilMasterInput
+{
+    public string Sumber { get; init; } = "";
+    public string KodePersil { get; init; } = "";
+    public string? NamaPersil { get; init; }
+    public string? Komoditas { get; init; }
+    public string? KodeWilayah { get; init; }
+    public string? KodeAfdeling { get; init; }
+    public string? KodeDivisi { get; init; }
+    public string? JenisLahan { get; init; }
+    public decimal? LuasHa { get; init; }
+    public int? JumlahBaris { get; init; }
+    public int? JumlahPohon { get; init; }
+    public string? TglTanam { get; init; }
+    public string? Kcb { get; init; }
+    public decimal? Latitude { get; init; }
+    public decimal? Longitude { get; init; }
+    public string? StatusLahan { get; init; }
+}
+
+public record PersilStatusInput(bool Aktif);
