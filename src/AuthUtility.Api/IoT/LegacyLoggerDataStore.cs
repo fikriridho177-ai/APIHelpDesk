@@ -38,9 +38,11 @@ public sealed record LegacyIngestOutcome(
     IReadOnlyList<string> UnknownParameters);
 
 /// <summary>
-/// Penulis data mentah logger ke MyKTTATest (TrnLoggerRawHdr/Dtl + hasil).
+/// Penulis data mentah logger ke MyKTTATest (TrnLoggerRawHdr/Dtl + status).
 /// Dipakai endpoint ingest legacy dan jembatan MQTT, sehingga kedua jalur
-/// memakai aturan upsert, status, dan rumus kalibrasi yang sama.
+/// memakai aturan upsert dan status yang sama.
+/// Kalibrasi dihitung on-the-fly oleh vw_WadLoggerKalibrasi; tabel TrnLoggerHasil
+/// tidak lagi ditulis.
 /// </summary>
 public sealed class LegacyLoggerDataStore(
     MyKTTATestDbContext db,
@@ -83,7 +85,6 @@ public sealed class LegacyLoggerDataStore(
             var rawId = header.RawId;
 
             var jumlahRaw = 0;
-            var jumlahHasil = 0;
             var unknownParameters = new List<string>();
 
             foreach (var (parameterCodeRaw, rawValue) in request.Data ?? new())
@@ -110,7 +111,7 @@ public sealed class LegacyLoggerDataStore(
 
                 var (rawNumeric, rawText) = ParseRawValue(rawValue);
 
-                var rawDtlId = await UpsertRawDetail(
+                await UpsertRawDetail(
                     connection,
                     transaction,
                     rawId,
@@ -121,38 +122,6 @@ public sealed class LegacyLoggerDataStore(
                     ct);
 
                 jumlahRaw++;
-
-                // Nilai non-numerik tetap disimpan sebagai raw, tanpa hasil.
-                if (rawNumeric is null) continue;
-
-                var calibration = await FindCalibration(
-                    connection,
-                    transaction,
-                    parameter.Value.SensorParameterId,
-                    sensorTime,
-                    ct);
-
-                if (calibration is null) continue;
-
-                var calibrationParameters = await ReadCalibrationParameters(
-                    connection,
-                    transaction,
-                    calibration.Value.KalibrasiId,
-                    ct);
-
-                var nilaiHasil = ComputeResult(rawNumeric.Value, calibrationParameters);
-
-                await UpsertResult(
-                    connection,
-                    transaction,
-                    rawDtlId,
-                    calibration.Value.KalibrasiId,
-                    nilaiHasil,
-                    Truncate(parameter.Value.OutputUnit, 20),
-                    statusData,
-                    ct);
-
-                jumlahHasil++;
             }
 
             await UpsertLoggerStatus(
@@ -170,7 +139,7 @@ public sealed class LegacyLoggerDataStore(
                 rawId,
                 header.Action,
                 jumlahRaw,
-                jumlahHasil,
+                0,
                 unknownParameters);
         }
         catch (Exception ex)
@@ -234,9 +203,10 @@ public sealed class LegacyLoggerDataStore(
     {
         await using var cmd = connection.CreateCommand();
         cmd.CommandText = """
-            SELECT TOP (1) LoggerID, LoggerCode
-            FROM dbo.MstLogger
-            WHERE LoggerCode = @LoggerCode AND Aktif = 1
+            SELECT "LoggerID", "LoggerCode"
+            FROM "MstLogger"
+            WHERE "LoggerCode" = @LoggerCode AND "Aktif" = TRUE
+            LIMIT 1
             """;
         AddParam(cmd, "@LoggerCode", loggerCode);
 
@@ -259,9 +229,10 @@ public sealed class LegacyLoggerDataStore(
         {
             find.Transaction = transaction;
             find.CommandText = """
-                SELECT TOP (1) RawID
-                FROM dbo.TrnLoggerRawHdr
-                WHERE LoggerID = @LoggerID AND TanggalSensor = @TanggalSensor
+                SELECT "RawID"
+                FROM "TrnLoggerRawHdr"
+                WHERE "LoggerID" = @LoggerID AND "TanggalSensor" = @TanggalSensor
+                LIMIT 1
                 """;
             AddParam(find, "@LoggerID", loggerId);
             AddParam(find, "@TanggalSensor", sensorTime);
@@ -274,9 +245,9 @@ public sealed class LegacyLoggerDataStore(
                 await using var update = connection.CreateCommand();
                 update.Transaction = transaction;
                 update.CommandText = """
-                    UPDATE dbo.TrnLoggerRawHdr
-                    SET Ket = @Ket, PayloadRaw = @PayloadRaw
-                    WHERE RawID = @RawID
+                    UPDATE "TrnLoggerRawHdr"
+                    SET "Ket" = @Ket, "PayloadRaw" = @PayloadRaw
+                    WHERE "RawID" = @RawID
                     """;
                 AddParam(update, "@RawID", rawId);
                 AddParam(update, "@Ket", ket);
@@ -290,11 +261,11 @@ public sealed class LegacyLoggerDataStore(
         await using var insert = connection.CreateCommand();
         insert.Transaction = transaction;
         insert.CommandText = """
-            INSERT INTO dbo.TrnLoggerRawHdr
-                (LoggerID, TanggalSensor, ReceivedAt, Ket, PayloadRaw)
-            OUTPUT INSERTED.RawID
+            INSERT INTO "TrnLoggerRawHdr"
+                ("LoggerID", "TanggalSensor", "ReceivedAt", "Ket", "PayloadRaw")
             VALUES
-                (@LoggerID, @TanggalSensor, SYSDATETIME(), @Ket, @PayloadRaw)
+                (@LoggerID, @TanggalSensor, now(), @Ket, @PayloadRaw)
+            RETURNING "RawID"
             """;
         AddParam(insert, "@LoggerID", loggerId);
         AddParam(insert, "@TanggalSensor", sensorTime);
@@ -318,13 +289,14 @@ public sealed class LegacyLoggerDataStore(
         await using var cmd = connection.CreateCommand();
         cmd.Transaction = transaction;
         cmd.CommandText = """
-            SELECT TOP (1) SP.SensorParameterID, SP.OutputUnit
-            FROM dbo.MstSensorParameter AS SP
-            INNER JOIN dbo.MstSensor AS S ON S.SensorID = SP.SensorID
-            WHERE S.LoggerID = @LoggerID
-              AND SP.ParameterCode = @ParameterCode
-              AND S.Aktif = 1
-              AND SP.Aktif = 1
+            SELECT SP."SensorParameterID", SP."OutputUnit"
+            FROM "MstSensorParameter" AS SP
+            INNER JOIN "MstSensor" AS S ON S."SensorID" = SP."SensorID"
+            WHERE S."LoggerID" = @LoggerID
+              AND SP."ParameterCode" = @ParameterCode
+              AND S."Aktif" = TRUE
+              AND SP."Aktif" = TRUE
+            LIMIT 1
             """;
         AddParam(cmd, "@LoggerID", loggerId);
         AddParam(cmd, "@ParameterCode", parameterCode);
@@ -351,10 +323,11 @@ public sealed class LegacyLoggerDataStore(
         {
             find.Transaction = transaction;
             find.CommandText = """
-                SELECT TOP (1) RawDtlID
-                FROM dbo.TrnLoggerRawDtl
-                WHERE RawID = @RawID AND SensorParameterID = @SensorParameterID
-                ORDER BY RawDtlID DESC
+                SELECT "RawDtlID"
+                FROM "TrnLoggerRawDtl"
+                WHERE "RawID" = @RawID AND "SensorParameterID" = @SensorParameterID
+                ORDER BY "RawDtlID" DESC
+                LIMIT 1
                 """;
             AddParam(find, "@RawID", rawId);
             AddParam(find, "@SensorParameterID", sensorParameterId);
@@ -367,9 +340,9 @@ public sealed class LegacyLoggerDataStore(
                 await using var update = connection.CreateCommand();
                 update.Transaction = transaction;
                 update.CommandText = """
-                    UPDATE dbo.TrnLoggerRawDtl
-                    SET RawValue = @RawValue, RawText = @RawText, StatusData = @StatusData
-                    WHERE RawDtlID = @RawDtlID
+                    UPDATE "TrnLoggerRawDtl"
+                    SET "RawValue" = @RawValue, "RawText" = @RawText, "StatusData" = @StatusData
+                    WHERE "RawDtlID" = @RawDtlID
                     """;
                 AddParam(update, "@RawDtlID", rawDtlId);
                 AddParam(update, "@RawValue", rawNumeric);
@@ -384,11 +357,11 @@ public sealed class LegacyLoggerDataStore(
         await using var insert = connection.CreateCommand();
         insert.Transaction = transaction;
         insert.CommandText = """
-            INSERT INTO dbo.TrnLoggerRawDtl
-                (RawID, SensorParameterID, RawValue, RawText, StatusData, CreatedDate)
-            OUTPUT INSERTED.RawDtlID
+            INSERT INTO "TrnLoggerRawDtl"
+                ("RawID", "SensorParameterID", "RawValue", "RawText", "StatusData", "CreatedDate")
             VALUES
-                (@RawID, @SensorParameterID, @RawValue, @RawText, @StatusData, SYSDATETIME())
+                (@RawID, @SensorParameterID, @RawValue, @RawText, @StatusData, now())
+            RETURNING "RawDtlID"
             """;
         AddParam(insert, "@RawID", rawId);
         AddParam(insert, "@SensorParameterID", sensorParameterId);
@@ -404,139 +377,6 @@ public sealed class LegacyLoggerDataStore(
         return Convert.ToInt64(inserted, CultureInfo.InvariantCulture);
     }
 
-    private static async Task<(long KalibrasiId, int Versi)?> FindCalibration(
-        DbConnection connection,
-        DbTransaction transaction,
-        int sensorParameterId,
-        DateTime sensorTime,
-        CancellationToken ct)
-    {
-        await using var cmd = connection.CreateCommand();
-        cmd.Transaction = transaction;
-        cmd.CommandText = """
-            SELECT TOP (1) KalibrasiID, Versi
-            FROM dbo.MstKalibrasi
-            WHERE SensorParameterID = @SensorParameterID
-              AND BerlakuMulai <= @TanggalSensor
-              AND (BerlakuSampai IS NULL OR BerlakuSampai >= @TanggalSensor)
-            ORDER BY Versi DESC
-            """;
-        AddParam(cmd, "@SensorParameterID", sensorParameterId);
-        AddParam(cmd, "@TanggalSensor", sensorTime);
-
-        await using var reader = await cmd.ExecuteReaderAsync(ct);
-        if (!await reader.ReadAsync(ct)) return null;
-
-        return (reader.GetInt64(0), reader.GetInt32(1));
-    }
-
-    private static async Task<Dictionary<string, decimal>> ReadCalibrationParameters(
-        DbConnection connection,
-        DbTransaction transaction,
-        long kalibrasiId,
-        CancellationToken ct)
-    {
-        var result = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
-
-        await using var cmd = connection.CreateCommand();
-        cmd.Transaction = transaction;
-        cmd.CommandText = """
-            SELECT NamaParameter, NilaiParameter
-            FROM dbo.MstKalibrasiParameter
-            WHERE KalibrasiID = @KalibrasiID
-            """;
-        AddParam(cmd, "@KalibrasiID", kalibrasiId);
-
-        await using var reader = await cmd.ExecuteReaderAsync(ct);
-        while (await reader.ReadAsync(ct))
-        {
-            var name = reader.IsDBNull(0) ? null : reader.GetString(0);
-            if (string.IsNullOrWhiteSpace(name)) continue;
-
-            result[name.Trim().ToUpperInvariant()] = reader.GetDecimal(1);
-        }
-
-        return result;
-    }
-
-    // Rumus harus sama dengan vw_WadLoggerKalibrasi:
-    //   RAIN_TIP : RawValue * TIP_FACTOR * SCALE + OFFSET
-    //   lainnya  : RawValue * SCALE + OFFSET
-    private static decimal ComputeResult(decimal rawValue, Dictionary<string, decimal> parameters)
-    {
-        var scale = parameters.TryGetValue("SCALE", out var s) ? s : 1m;
-        var offset = parameters.TryGetValue("OFFSET", out var o) ? o : 0m;
-
-        if (parameters.TryGetValue("TIP_FACTOR", out var tipFactor))
-            return rawValue * tipFactor * scale + offset;
-
-        return rawValue * scale + offset;
-    }
-
-    private static async Task UpsertResult(
-        DbConnection connection,
-        DbTransaction transaction,
-        long rawDtlId,
-        long kalibrasiId,
-        decimal nilaiHasil,
-        string? satuan,
-        string statusHasil,
-        CancellationToken ct)
-    {
-        await using (var find = connection.CreateCommand())
-        {
-            find.Transaction = transaction;
-            find.CommandText = """
-                SELECT TOP (1) HasilID
-                FROM dbo.TrnLoggerHasil
-                WHERE RawDtlID = @RawDtlID AND IsCurrent = 1
-                ORDER BY HasilID DESC
-                """;
-            AddParam(find, "@RawDtlID", rawDtlId);
-
-            var existing = await find.ExecuteScalarAsync(ct);
-            if (existing is not null && existing is not DBNull)
-            {
-                await using var update = connection.CreateCommand();
-                update.Transaction = transaction;
-                update.CommandText = """
-                    UPDATE dbo.TrnLoggerHasil
-                    SET KalibrasiID = @KalibrasiID,
-                        NilaiHasil = @NilaiHasil,
-                        Satuan = @Satuan,
-                        VersiProses = 1,
-                        IsCurrent = 1,
-                        StatusHasil = @StatusHasil,
-                        ProcessedAt = SYSDATETIME()
-                    WHERE HasilID = @HasilID
-                    """;
-                AddParam(update, "@HasilID", Convert.ToInt64(existing, CultureInfo.InvariantCulture));
-                AddParam(update, "@KalibrasiID", kalibrasiId);
-                AddParam(update, "@NilaiHasil", nilaiHasil);
-                AddParam(update, "@Satuan", satuan);
-                AddParam(update, "@StatusHasil", statusHasil);
-                await update.ExecuteNonQueryAsync(ct);
-
-                return;
-            }
-        }
-
-        await using var insert = connection.CreateCommand();
-        insert.Transaction = transaction;
-        insert.CommandText = """
-            INSERT INTO dbo.TrnLoggerHasil
-                (RawDtlID, KalibrasiID, NilaiHasil, Satuan, VersiProses, IsCurrent, StatusHasil, ProcessedAt)
-            VALUES
-                (@RawDtlID, @KalibrasiID, @NilaiHasil, @Satuan, 1, 1, @StatusHasil, SYSDATETIME())
-            """;
-        AddParam(insert, "@RawDtlID", rawDtlId);
-        AddParam(insert, "@KalibrasiID", kalibrasiId);
-        AddParam(insert, "@NilaiHasil", nilaiHasil);
-        AddParam(insert, "@Satuan", satuan);
-        AddParam(insert, "@StatusHasil", statusHasil);
-        await insert.ExecuteNonQueryAsync(ct);
-    }
-
     private static async Task UpsertLoggerStatus(
         DbConnection connection,
         DbTransaction transaction,
@@ -549,7 +389,12 @@ public sealed class LegacyLoggerDataStore(
         await using (var find = connection.CreateCommand())
         {
             find.Transaction = transaction;
-            find.CommandText = "SELECT TOP (1) StatusID FROM dbo.TrnLoggerStatus WHERE LoggerID = @LoggerID";
+            find.CommandText = """
+                SELECT "StatusID"
+                FROM "TrnLoggerStatus"
+                WHERE "LoggerID" = @LoggerID
+                LIMIT 1
+                """;
             AddParam(find, "@LoggerID", loggerId);
 
             var existing = await find.ExecuteScalarAsync(ct);
@@ -558,15 +403,15 @@ public sealed class LegacyLoggerDataStore(
                 await using var update = connection.CreateCommand();
                 update.Transaction = transaction;
                 update.CommandText = """
-                    UPDATE dbo.TrnLoggerStatus
-                    SET Tanggal = @Tanggal,
-                        RSSI = @RSSI,
-                        WiFiConnected = @WiFiConnected,
-                        MQTTConnected = @MQTTConnected,
-                        UptimeSec = @UptimeSec,
-                        FreeHeap = @FreeHeap,
-                        Ket = @Ket
-                    WHERE LoggerID = @LoggerID
+                    UPDATE "TrnLoggerStatus"
+                    SET "Tanggal" = @Tanggal,
+                        "RSSI" = @RSSI,
+                        "WiFiConnected" = @WiFiConnected,
+                        "MQTTConnected" = @MQTTConnected,
+                        "UptimeSec" = @UptimeSec,
+                        "FreeHeap" = @FreeHeap,
+                        "Ket" = @Ket
+                    WHERE "LoggerID" = @LoggerID
                     """;
                 AddParam(update, "@LoggerID", loggerId);
                 AddStatusParameters(update, sensorTime, device, ket);
@@ -579,8 +424,8 @@ public sealed class LegacyLoggerDataStore(
         await using var insert = connection.CreateCommand();
         insert.Transaction = transaction;
         insert.CommandText = """
-            INSERT INTO dbo.TrnLoggerStatus
-                (LoggerID, Tanggal, RSSI, WiFiConnected, MQTTConnected, UptimeSec, FreeHeap, Ket)
+            INSERT INTO "TrnLoggerStatus"
+                ("LoggerID", "Tanggal", "RSSI", "WiFiConnected", "MQTTConnected", "UptimeSec", "FreeHeap", "Ket")
             VALUES
                 (@LoggerID, @Tanggal, @RSSI, @WiFiConnected, @MQTTConnected, @UptimeSec, @FreeHeap, @Ket)
             """;
