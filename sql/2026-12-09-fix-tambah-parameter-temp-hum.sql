@@ -120,8 +120,7 @@ WHERE UPPER(P.ParameterCode) = 'TEMPERATURE'
   AND NOT EXISTS (
       SELECT 1 FROM dbo.MstKalibrasi K 
       WHERE K.SensorParameterID = P.SensorParameterID
-        AND K.BerlakuMulai >= @bulanStart
-        AND K.BerlakuMulai <= @bulanEnd
+        AND K.Versi = 1
   );
 
 -- Kalibrasi untuk HUMIDITY
@@ -145,8 +144,7 @@ WHERE UPPER(P.ParameterCode) = 'HUMIDITY'
   AND NOT EXISTS (
       SELECT 1 FROM dbo.MstKalibrasi K 
       WHERE K.SensorParameterID = P.SensorParameterID
-        AND K.BerlakuMulai >= @bulanStart
-        AND K.BerlakuMulai <= @bulanEnd
+        AND K.Versi = 1
   );
 
 -- 4. Tambah Nilai Kalibrasi (SCALE=1, OFFSET=0) untuk TEMPERATURE
