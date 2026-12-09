@@ -1001,6 +1001,232 @@ public class WadOperationsController(
         record.CreatedBy,
         record.CreatedAt,
         record.PersilMasterId);
+
+    /* =========================================================
+       MASTER DATA: BANGUNAN AIR
+    ========================================================= */
+
+    private const string MasterMenu = "WAD_ECS_MASTER";
+
+    [HttpGet("master/bangunan")]
+    public async Task<IActionResult> GetBuildings(
+        [FromQuery] string? wilayah,
+        [FromQuery] string? search,
+        [FromQuery] bool? aktif,
+        CancellationToken ct)
+    {
+        if (!await HasPermission(MasterMenu, MenuPermission.Read)) return Forbid();
+
+        var query = db.WadBuildings.AsNoTracking();
+        if (!string.IsNullOrWhiteSpace(wilayah)) query = query.Where(x => x.Wilayah == wilayah.Trim());
+        if (aktif.HasValue) query = query.Where(x => x.Aktif == aktif.Value);
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var q = search.Trim().ToLower();
+            query = query.Where(x =>
+                x.KodeAset.ToLower().Contains(q) ||
+                x.NamaBangunan.ToLower().Contains(q) ||
+                x.Kanal.ToLower().Contains(q));
+        }
+
+        var items = await query
+            .OrderBy(x => x.SortOrder)
+            .ThenBy(x => x.KodeAset)
+            .Select(x => new WadBuildingDto(
+                x.Id, x.KodeAset, x.Wilayah, x.Kanal, x.NamaBangunan,
+                x.UkuranDimensi, x.JumlahPapan, x.JenisBangunan,
+                x.Aktif, x.KondisiTerakhir, x.SortOrder))
+            .ToListAsync(ct);
+
+        return Ok(new WadBuildingList(items, items.Count));
+    }
+
+    [HttpPost("master/bangunan")]
+    public async Task<IActionResult> CreateBuilding([FromBody] WadBuildingInput input, CancellationToken ct)
+    {
+        if (!await HasPermission(MasterMenu, MenuPermission.Create)) return Forbid();
+
+        if (string.IsNullOrWhiteSpace(input.KodeAset)) return BadRequest(new { message = "Kode aset wajib diisi." });
+        var exists = await db.WadBuildings.AnyAsync(x => x.KodeAset == input.KodeAset.Trim(), ct);
+        if (exists) return Conflict(new { message = "Kode aset sudah ada." });
+
+        var building = new WadBuilding
+        {
+            KodeAset = input.KodeAset.Trim(),
+            Wilayah = input.Wilayah.Trim(),
+            Kanal = input.Kanal.Trim(),
+            NamaBangunan = input.NamaBangunan.Trim(),
+            UkuranDimensi = input.UkuranDimensi?.Trim(),
+            JumlahPapan = input.JumlahPapan,
+            JenisBangunan = input.JenisBangunan.Trim(),
+            Aktif = input.Aktif,
+            SortOrder = input.SortOrder,
+        };
+        db.WadBuildings.Add(building);
+        await db.SaveChangesAsync(ct);
+
+        return Ok(new WadBuildingDto(
+            building.Id, building.KodeAset, building.Wilayah, building.Kanal, building.NamaBangunan,
+            building.UkuranDimensi, building.JumlahPapan, building.JenisBangunan,
+            building.Aktif, building.KondisiTerakhir, building.SortOrder));
+    }
+
+    [HttpPut("master/bangunan/{id:long}")]
+    public async Task<IActionResult> UpdateBuilding(long id, [FromBody] WadBuildingInput input, CancellationToken ct)
+    {
+        if (!await HasPermission(MasterMenu, MenuPermission.Update)) return Forbid();
+
+        var building = await db.WadBuildings.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (building == null) return NotFound(new { message = "Bangunan tidak ditemukan." });
+
+        var duplicate = await db.WadBuildings.AnyAsync(x => x.Id != id && x.KodeAset == input.KodeAset.Trim(), ct);
+        if (duplicate) return Conflict(new { message = "Kode aset sudah digunakan bangunan lain." });
+
+        building.KodeAset = input.KodeAset.Trim();
+        building.Wilayah = input.Wilayah.Trim();
+        building.Kanal = input.Kanal.Trim();
+        building.NamaBangunan = input.NamaBangunan.Trim();
+        building.UkuranDimensi = input.UkuranDimensi?.Trim();
+        building.JumlahPapan = input.JumlahPapan;
+        building.JenisBangunan = input.JenisBangunan.Trim();
+        building.Aktif = input.Aktif;
+        building.SortOrder = input.SortOrder;
+        building.UpdatedAt = DateTime.UtcNow;
+
+        await db.SaveChangesAsync(ct);
+
+        return Ok(new WadBuildingDto(
+            building.Id, building.KodeAset, building.Wilayah, building.Kanal, building.NamaBangunan,
+            building.UkuranDimensi, building.JumlahPapan, building.JenisBangunan,
+            building.Aktif, building.KondisiTerakhir, building.SortOrder));
+    }
+
+    [HttpDelete("master/bangunan/{id:long}")]
+    public async Task<IActionResult> DeleteBuilding(long id, CancellationToken ct)
+    {
+        if (!await HasPermission(MasterMenu, MenuPermission.Update)) return Forbid();
+
+        var building = await db.WadBuildings.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (building == null) return NotFound(new { message = "Bangunan tidak ditemukan." });
+
+        building.Aktif = false;
+        building.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+
+        return Ok(new { message = "Bangunan dinonaktifkan." });
+    }
+
+    /* =========================================================
+       MASTER DATA: PATOK SUBSIDEN
+    ========================================================= */
+
+    [HttpGet("master/patok-subsiden")]
+    public async Task<IActionResult> GetSubsidenStakes(
+        [FromQuery] string? wilayah,
+        [FromQuery] string? search,
+        [FromQuery] bool? aktif,
+        CancellationToken ct)
+    {
+        if (!await HasPermission(MasterMenu, MenuPermission.Read)) return Forbid();
+
+        var query = db.WadSubsidenStakes.AsNoTracking();
+        if (!string.IsNullOrWhiteSpace(wilayah)) query = query.Where(x => x.Wilayah == wilayah.Trim());
+        if (aktif.HasValue) query = query.Where(x => x.Aktif == aktif.Value);
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var q = search.Trim().ToLower();
+            query = query.Where(x =>
+                x.KodePatok.ToLower().Contains(q) ||
+                x.Blok.ToLower().Contains(q));
+        }
+
+        var items = await query
+            .OrderBy(x => x.KodePatok)
+            .Select(x => new WadSubsidenStakeMasterDto(
+                x.Id, x.KodePatok, x.Wilayah, x.Blok,
+                x.LintangRaw, x.Lintang, x.BujurRaw, x.Bujur,
+                x.TahunTanam, x.KedalamanGambut, x.Aktif))
+            .ToListAsync(ct);
+
+        return Ok(new WadSubsidenStakeMasterList(items, items.Count));
+    }
+
+    [HttpPost("master/patok-subsiden")]
+    public async Task<IActionResult> CreateSubsidenStake([FromBody] WadSubsidenStakeMasterInput input, CancellationToken ct)
+    {
+        if (!await HasPermission(MasterMenu, MenuPermission.Create)) return Forbid();
+
+        if (string.IsNullOrWhiteSpace(input.KodePatok)) return BadRequest(new { message = "Kode patok wajib diisi." });
+        var exists = await db.WadSubsidenStakes.AnyAsync(x => x.KodePatok == input.KodePatok.Trim(), ct);
+        if (exists) return Conflict(new { message = "Kode patok sudah ada." });
+
+        var stake = new WadSubsidenStake
+        {
+            KodePatok = input.KodePatok.Trim(),
+            Wilayah = input.Wilayah.Trim(),
+            Blok = input.Blok.Trim(),
+            LintangRaw = input.LintangRaw?.Trim(),
+            Lintang = input.Lintang,
+            BujurRaw = input.BujurRaw?.Trim(),
+            Bujur = input.Bujur,
+            TahunTanam = input.TahunTanam,
+            KedalamanGambut = input.KedalamanGambut?.Trim(),
+            Aktif = input.Aktif,
+        };
+        db.WadSubsidenStakes.Add(stake);
+        await db.SaveChangesAsync(ct);
+
+        return Ok(new WadSubsidenStakeMasterDto(
+            stake.Id, stake.KodePatok, stake.Wilayah, stake.Blok,
+            stake.LintangRaw, stake.Lintang, stake.BujurRaw, stake.Bujur,
+            stake.TahunTanam, stake.KedalamanGambut, stake.Aktif));
+    }
+
+    [HttpPut("master/patok-subsiden/{id:long}")]
+    public async Task<IActionResult> UpdateSubsidenStake(long id, [FromBody] WadSubsidenStakeMasterInput input, CancellationToken ct)
+    {
+        if (!await HasPermission(MasterMenu, MenuPermission.Update)) return Forbid();
+
+        var stake = await db.WadSubsidenStakes.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (stake == null) return NotFound(new { message = "Patok tidak ditemukan." });
+
+        var duplicate = await db.WadSubsidenStakes.AnyAsync(x => x.Id != id && x.KodePatok == input.KodePatok.Trim(), ct);
+        if (duplicate) return Conflict(new { message = "Kode patok sudah digunakan patok lain." });
+
+        stake.KodePatok = input.KodePatok.Trim();
+        stake.Wilayah = input.Wilayah.Trim();
+        stake.Blok = input.Blok.Trim();
+        stake.LintangRaw = input.LintangRaw?.Trim();
+        stake.Lintang = input.Lintang;
+        stake.BujurRaw = input.BujurRaw?.Trim();
+        stake.Bujur = input.Bujur;
+        stake.TahunTanam = input.TahunTanam;
+        stake.KedalamanGambut = input.KedalamanGambut?.Trim();
+        stake.Aktif = input.Aktif;
+        stake.UpdatedAt = DateTime.UtcNow;
+
+        await db.SaveChangesAsync(ct);
+
+        return Ok(new WadSubsidenStakeMasterDto(
+            stake.Id, stake.KodePatok, stake.Wilayah, stake.Blok,
+            stake.LintangRaw, stake.Lintang, stake.BujurRaw, stake.Bujur,
+            stake.TahunTanam, stake.KedalamanGambut, stake.Aktif));
+    }
+
+    [HttpDelete("master/patok-subsiden/{id:long}")]
+    public async Task<IActionResult> DeleteSubsidenStake(long id, CancellationToken ct)
+    {
+        if (!await HasPermission(MasterMenu, MenuPermission.Update)) return Forbid();
+
+        var stake = await db.WadSubsidenStakes.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (stake == null) return NotFound(new { message = "Patok tidak ditemukan." });
+
+        stake.Aktif = false;
+        stake.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+
+        return Ok(new { message = "Patok dinonaktifkan." });
+    }
 }
 
 public sealed record WadSiponInput(

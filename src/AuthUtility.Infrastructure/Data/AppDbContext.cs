@@ -115,6 +115,7 @@ public class AppDbContext : DbContext
     public DbSet<WadOverflowLogPhoto> WadOverflowLogPhotos => Set<WadOverflowLogPhoto>();
     public DbSet<WadSubsidenObservation> WadSubsidenObservations => Set<WadSubsidenObservation>();
     public DbSet<WadSubsidenPhoto> WadSubsidenPhotos => Set<WadSubsidenPhoto>();
+    public DbSet<WadSubsidenStake> WadSubsidenStakes => Set<WadSubsidenStake>();
     public DbSet<WadSiponInspection> WadSiponInspections => Set<WadSiponInspection>();
     public DbSet<WadFloodedLandObservation> WadFloodedLandObservations => Set<WadFloodedLandObservation>();
 
@@ -1229,6 +1230,26 @@ public class AppDbContext : DbContext
             entity.Property(x => x.Keterangan).HasColumnName("keterangan").HasMaxLength(200);
             entity.Property(x => x.SortOrder).HasColumnName("sort_order");
             entity.Property(x => x.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
+        });
+
+        modelBuilder.Entity<WadSubsidenStake>(entity =>
+        {
+            entity.ToTable("MstWadPatokSubsiden");
+            entity.HasKey(x => x.Id);
+            entity.HasIndex(x => x.KodePatok).IsUnique();
+            entity.Property(x => x.Id).HasColumnName("id");
+            entity.Property(x => x.KodePatok).HasColumnName("kode_patok").HasMaxLength(60);
+            entity.Property(x => x.Wilayah).HasColumnName("wilayah").HasMaxLength(60);
+            entity.Property(x => x.Blok).HasColumnName("blok").HasMaxLength(60);
+            entity.Property(x => x.LintangRaw).HasColumnName("lintang_raw").HasMaxLength(60);
+            entity.Property(x => x.Lintang).HasColumnName("lintang").HasColumnType("numeric(12,8)");
+            entity.Property(x => x.BujurRaw).HasColumnName("bujur_raw").HasMaxLength(60);
+            entity.Property(x => x.Bujur).HasColumnName("bujur").HasColumnType("numeric(12,8)");
+            entity.Property(x => x.TahunTanam).HasColumnName("tahun_tanam");
+            entity.Property(x => x.KedalamanGambut).HasColumnName("kedalaman_gambut").HasMaxLength(60);
+            entity.Property(x => x.Aktif).HasColumnName("aktif");
+            entity.Property(x => x.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
+            entity.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz");
         });
 
         modelBuilder.Entity<WadSiponInspection>(entity =>

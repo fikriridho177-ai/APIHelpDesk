@@ -79,6 +79,23 @@ public class WadSubsidenPhoto
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }
 
+public class WadSubsidenStake
+{
+    public long Id { get; set; }
+    public string KodePatok { get; set; } = "";
+    public string Wilayah { get; set; } = "";
+    public string Blok { get; set; } = "";
+    public string? LintangRaw { get; set; }
+    public decimal? Lintang { get; set; }
+    public string? BujurRaw { get; set; }
+    public decimal? Bujur { get; set; }
+    public int? TahunTanam { get; set; }
+    public string? KedalamanGambut { get; set; }
+    public bool Aktif { get; set; } = true;
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? UpdatedAt { get; set; }
+}
+
 public class WadSiponInspection
 {
     public long Id { get; set; }

@@ -229,3 +229,64 @@ public sealed record WadImportConfirmLog(
     string? DetailBukaan,
     string? KondisiFisik,
     string? Keterangan);
+
+/* =========================================================
+   MASTER DATA DTOs
+========================================================= */
+
+public sealed record WadBuildingDto(
+    long Id,
+    string KodeAset,
+    string Wilayah,
+    string Kanal,
+    string NamaBangunan,
+    string? UkuranDimensi,
+    short? JumlahPapan,
+    string JenisBangunan,
+    bool Aktif,
+    string? KondisiTerakhir,
+    int SortOrder);
+
+public sealed record WadBuildingInput(
+    string KodeAset,
+    string Wilayah,
+    string Kanal,
+    string NamaBangunan,
+    string? UkuranDimensi,
+    short? JumlahPapan,
+    string JenisBangunan,
+    bool Aktif,
+    int SortOrder);
+
+public sealed record WadBuildingList(
+    IReadOnlyList<WadBuildingDto> Items,
+    int Total);
+
+public sealed record WadSubsidenStakeMasterDto(
+    long Id,
+    string KodePatok,
+    string Wilayah,
+    string Blok,
+    string? LintangRaw,
+    decimal? Lintang,
+    string? BujurRaw,
+    decimal? Bujur,
+    int? TahunTanam,
+    string? KedalamanGambut,
+    bool Aktif);
+
+public sealed record WadSubsidenStakeMasterInput(
+    string KodePatok,
+    string Wilayah,
+    string Blok,
+    string? LintangRaw,
+    decimal? Lintang,
+    string? BujurRaw,
+    decimal? Bujur,
+    int? TahunTanam,
+    string? KedalamanGambut,
+    bool Aktif);
+
+public sealed record WadSubsidenStakeMasterList(
+    IReadOnlyList<WadSubsidenStakeMasterDto> Items,
+    int Total);
