@@ -423,8 +423,13 @@ public sealed class IotManagementControllerTests
         {
             StoragePath = Path.Combine(Path.GetTempPath(), $"apihelpdesk-management-{Guid.NewGuid():N}")
         });
+        var loggerDbOptions = new DbContextOptionsBuilder<MyKTTATestDbContext>()
+            .UseInMemoryDatabase($"logger-test-{Guid.NewGuid():N}")
+            .Options;
+        var loggerDb = new MyKTTATestDbContext(loggerDbOptions);
         var controller = new IotManagementController(
             db,
+            loggerDb,
             new FakePermissionService(allow),
             credentials,
             firmware,

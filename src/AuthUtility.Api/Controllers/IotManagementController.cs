@@ -15,6 +15,7 @@ namespace AuthUtility.Api.Controllers;
 [Route("api/iot/management")]
 public sealed class IotManagementController(
     AppDbContext db,
+    MyKTTATestDbContext loggerDb,
     IPermissionService permissions,
     IIotDeviceCredentialService credentials,
     IotFirmwareService firmware,
@@ -35,7 +36,44 @@ public sealed class IotManagementController(
             .AsNoTracking()
             .OrderBy(x => x.Name)
             .ToListAsync(HttpContext.RequestAborted);
-        return Ok(devices.Select(ToDeviceDto));
+
+        var loggerMap = await LoadLoggerMap(HttpContext.RequestAborted);
+
+        return Ok(devices.Select(device =>
+        {
+            var dto = ToDeviceDto(device);
+            string? loggerCode = null;
+            string? loggerName = null;
+            if (device.LoggerId.HasValue && loggerMap.TryGetValue(device.LoggerId.Value, out var loggerInfo))
+            {
+                loggerCode = loggerInfo.Code;
+                loggerName = loggerInfo.Name;
+            }
+            return new
+            {
+                dto.Id,
+                dto.DeviceId,
+                dto.Name,
+                dto.DeviceType,
+                dto.Platform,
+                dto.BoardType,
+                dto.BoardRevision,
+                dto.Location,
+                dto.Description,
+                dto.LoggerId,
+                loggerCode,
+                loggerName,
+                dto.Status,
+                dto.IsActive,
+                dto.LastSeenAt,
+                dto.LastFirmwareVersion,
+                dto.LastIpAddress,
+                dto.LastRssi,
+                dto.LastUptimeSeconds,
+                dto.LastBatteryVolt,
+                dto.Capabilities
+            };
+        }));
     }
 
     [HttpGet("discoveries")]
@@ -94,6 +132,7 @@ public sealed class IotManagementController(
             BoardRevision = boardRevision,
             Location = request.Location.Trim(),
             Description = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim(),
+            LoggerId = request.LoggerId,
             // Perangkat baru harus bisa melakukan heartbeat pertama. Status
             // Disabled ditujukan untuk perangkat yang sengaja dinonaktifkan;
             // provisioning sendiri bukan tindakan disable.
@@ -174,6 +213,7 @@ public sealed class IotManagementController(
         if (!string.IsNullOrWhiteSpace(request.BoardRevision)) device.BoardRevision = request.BoardRevision.Trim();
         if (!string.IsNullOrWhiteSpace(request.Location)) device.Location = request.Location.Trim();
         if (request.Description is not null) device.Description = request.Description.Trim();
+        if (request.LoggerId.HasValue) device.LoggerId = request.LoggerId.Value;
         if (request.IsActive.HasValue)
         {
             device.IsActive = request.IsActive.Value;
@@ -899,6 +939,28 @@ public sealed class IotManagementController(
             || await permissions.HasPermissionAsync(User, "WAD_ECS_STASIUN", permission);
     }
 
+    private async Task<Dictionary<int, (string Code, string Name)>> LoadLoggerMap(CancellationToken ct)
+    {
+        var connection = loggerDb.Database.GetDbConnection();
+        if (connection.State != System.Data.ConnectionState.Open)
+            await connection.OpenAsync(ct);
+
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = """
+            SELECT "LoggerID", "LoggerCode", "NamaLogger"
+            FROM "MstLogger"
+            WHERE "Aktif" = TRUE
+            """;
+
+        var map = new Dictionary<int, (string, string)>();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            map[reader.GetInt32(0)] = (reader.GetString(1), reader.GetString(2));
+        }
+        return map;
+    }
+
     private async Task<IotDeviceAgent?> FindDevice(string deviceId)
     {
         if (Guid.TryParse(deviceId, out var id))
@@ -992,6 +1054,7 @@ public sealed class IotManagementController(
         BoardRevision = x.BoardRevision,
         Location = x.Location,
         Description = x.Description,
+        LoggerId = x.LoggerId,
         Status = x.Status,
         IsActive = x.IsActive,
         LastSeenAt = x.LastSeenAt,

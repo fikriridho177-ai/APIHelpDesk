@@ -495,6 +495,7 @@ public class AppDbContext : DbContext
             entity.Property(x => x.Location).HasMaxLength(200).IsRequired();
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
             entity.Property(x => x.CapabilitiesJson).HasColumnType("jsonb");
+            entity.Property(x => x.LoggerId).HasColumnName("LoggerID");
         });
 
         modelBuilder.Entity<IotDeviceCredential>(entity =>

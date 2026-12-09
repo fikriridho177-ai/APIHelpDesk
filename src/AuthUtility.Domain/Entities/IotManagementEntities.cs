@@ -58,6 +58,8 @@ public class IotDeviceAgent
 
     public string? Description { get; set; }
 
+    public int? LoggerId { get; set; }
+
     public IotDeviceStatus Status { get; set; } = IotDeviceStatus.Offline;
 
     public bool IsActive { get; set; } = true;

@@ -14,6 +14,7 @@ public sealed record IotDeviceDto
     public string BoardRevision { get; init; } = "";
     public string Location { get; init; } = "";
     public string? Description { get; init; }
+    public int? LoggerId { get; init; }
     public IotDeviceStatus Status { get; init; }
     public bool IsActive { get; init; }
     public DateTimeOffset? LastSeenAt { get; init; }
@@ -35,6 +36,7 @@ public sealed record IotDeviceProvisionRequest
     public string BoardRevision { get; init; } = "";
     public string Location { get; init; } = "";
     public string? Description { get; init; }
+    public int? LoggerId { get; init; }
 }
 
 public sealed record IotDeviceProvisionResponse(IotDeviceDto Device, string DeviceKey);
@@ -47,6 +49,7 @@ public sealed record IotDeviceUpdateRequest
     public string Location { get; init; } = "";
     public string? Description { get; init; }
     public bool? IsActive { get; init; }
+    public int? LoggerId { get; init; }
 }
 
 public sealed record IotDeviceHeartbeatRequest
