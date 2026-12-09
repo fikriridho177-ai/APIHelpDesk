@@ -187,3 +187,45 @@ public sealed record WadLahanRecordDto(
 public sealed record WadLahanResponse(
     WadLahanTemplateDto Template,
     IReadOnlyList<WadLahanRecordDto> Items);
+
+public sealed record WadImportPreviewResponse(
+    string FileName,
+    int TotalBuildings,
+    int TotalLogs,
+    IReadOnlyList<string> Warnings,
+    IReadOnlyList<WadImportBuildingPreview> Buildings);
+
+public sealed record WadImportBuildingPreview(
+    string KodeAset,
+    string Kanal,
+    string NamaBangunan,
+    string? UkuranDimensi,
+    string? Wilayah,
+    bool ExistsInDb,
+    int TotalLogs,
+    IReadOnlyList<WadImportLogPreview> Logs);
+
+public sealed record WadImportLogPreview(
+    string TanggalLog,
+    string? StatusOperasi,
+    string? DetailBukaan,
+    string? KondisiFisik,
+    string? Keterangan);
+
+public sealed record WadImportConfirmRequest(
+    IReadOnlyList<WadImportConfirmBuilding> Buildings);
+
+public sealed record WadImportConfirmBuilding(
+    string KodeAset,
+    string? Kanal,
+    string? NamaBangunan,
+    string? UkuranDimensi,
+    string? Wilayah,
+    IReadOnlyList<WadImportConfirmLog>? Logs);
+
+public sealed record WadImportConfirmLog(
+    string TanggalLog,
+    string? StatusOperasi,
+    string? DetailBukaan,
+    string? KondisiFisik,
+    string? Keterangan);

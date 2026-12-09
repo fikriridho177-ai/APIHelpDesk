@@ -360,6 +360,148 @@ public class WadOperationsController(
         return PhysicalFile(path, contentType, enableRangeProcessing: true);
     }
 
+    [HttpPost("pengamatan-air/import")]
+    [RequestSizeLimit(50 * 1024 * 1024)]
+    public async Task<IActionResult> ImportPengamatanAirPreview(IFormFile file, CancellationToken ct)
+    {
+        if (!await HasPermission(PengamatanMenu, MenuPermission.Create)) return Forbid();
+        if (file == null || file.Length == 0) return BadRequest(new { message = "File kosong." });
+        if (!file.FileName.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase))
+            return BadRequest(new { message = "Hanya file .xlsx yang diterima." });
+
+        WadOverflowExcelParser.ParseResult result;
+        await using (var stream = file.OpenReadStream())
+        {
+            try
+            {
+                result = WadOverflowExcelParser.Parse(stream);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Gagal parse file overflow {FileName}", file.FileName);
+                return BadRequest(new { message = "File tidak dapat dibaca. Pastikan format Excel sesuai template." });
+            }
+        }
+
+        var existingKodeAset = await db.WadBuildings.AsNoTracking()
+            .Select(x => x.KodeAset)
+            .ToListAsync(ct);
+        var existingSet = new HashSet<string>(existingKodeAset, StringComparer.OrdinalIgnoreCase);
+
+        var preview = result.Buildings.Select(b => new WadImportBuildingPreview(
+            b.KodeAset,
+            b.Kanal,
+            b.NamaBangunan,
+            b.UkuranDimensi,
+            b.Wilayah,
+            existingSet.Contains(b.KodeAset),
+            b.Logs.Count,
+            b.Logs.Select(l => new WadImportLogPreview(
+                l.TanggalLog.ToString("yyyy-MM-dd"),
+                l.StatusOperasi,
+                l.DetailBukaan,
+                l.KondisiFisik,
+                l.Keterangan)).ToList())).ToList();
+
+        return Ok(new WadImportPreviewResponse(
+            file.FileName,
+            preview.Count,
+            preview.Sum(b => b.TotalLogs),
+            result.Warnings,
+            preview));
+    }
+
+    [HttpPost("pengamatan-air/import/confirm")]
+    public async Task<IActionResult> ImportPengamatanAirConfirm(
+        [FromBody] WadImportConfirmRequest request,
+        CancellationToken ct)
+    {
+        if (!await HasPermission(PengamatanMenu, MenuPermission.Create)) return Forbid();
+        if (request.Buildings == null || request.Buildings.Count == 0)
+            return BadRequest(new { message = "Tidak ada data untuk diimpor." });
+
+        var imported = 0;
+        var updated = 0;
+
+        foreach (var building in request.Buildings)
+        {
+            if (string.IsNullOrWhiteSpace(building.KodeAset)) continue;
+
+            var existing = await db.WadBuildings
+                .FirstOrDefaultAsync(x => x.KodeAset == building.KodeAset.Trim(), ct);
+
+            if (existing == null)
+            {
+                existing = new WadBuilding
+                {
+                    KodeAset = building.KodeAset.Trim(),
+                    Kanal = building.Kanal?.Trim() ?? "",
+                    NamaBangunan = building.NamaBangunan?.Trim() ?? "",
+                    UkuranDimensi = building.UkuranDimensi?.Trim(),
+                    Wilayah = building.Wilayah?.Trim() ?? "",
+                    JenisBangunan = "OVERFLOW",
+                    Aktif = true,
+                    SortOrder = int.TryParse(building.KodeAset.Trim().Replace("M", ""), out var sort) ? sort : 0,
+                };
+                db.WadBuildings.Add(existing);
+                await db.SaveChangesAsync(ct);
+            }
+            else
+            {
+                if (!string.IsNullOrWhiteSpace(building.Kanal)) existing.Kanal = building.Kanal.Trim();
+                if (!string.IsNullOrWhiteSpace(building.NamaBangunan)) existing.NamaBangunan = building.NamaBangunan.Trim();
+                if (building.UkuranDimensi != null) existing.UkuranDimensi = building.UkuranDimensi.Trim();
+                if (!string.IsNullOrWhiteSpace(building.Wilayah)) existing.Wilayah = building.Wilayah.Trim();
+                existing.UpdatedAt = DateTime.UtcNow;
+            }
+
+            if (building.Logs == null || building.Logs.Count == 0) continue;
+
+            foreach (var log in building.Logs)
+            {
+                if (!DateOnly.TryParse(log.TanggalLog, out var tanggal)) continue;
+
+                var existingLog = await db.WadOverflowLogs
+                    .FirstOrDefaultAsync(x => x.KodeAset == existing.KodeAset && x.TanggalLog == tanggal, ct);
+
+                if (existingLog != null)
+                {
+                    existingLog.StatusOperasi = log.StatusOperasi?.Trim() ?? existingLog.StatusOperasi;
+                    existingLog.DetailBukaan = log.DetailBukaan?.Trim();
+                    existingLog.KondisiFisik = log.KondisiFisik?.Trim();
+                    updated++;
+                }
+                else
+                {
+                    db.WadOverflowLogs.Add(new WadOverflowLog
+                    {
+                        KodeAset = existing.KodeAset,
+                        Minggu = WeekCode(tanggal),
+                        TanggalLog = tanggal,
+                        StatusOperasi = log.StatusOperasi?.Trim() ?? "",
+                        DetailBukaan = log.DetailBukaan?.Trim(),
+                        KondisiFisik = log.KondisiFisik?.Trim(),
+                        RequestId = Guid.NewGuid(),
+                    });
+                    imported++;
+                }
+            }
+
+            var latestLog = await db.WadOverflowLogs
+                .Where(x => x.KodeAset == existing.KodeAset)
+                .OrderByDescending(x => x.TanggalLog)
+                .FirstOrDefaultAsync(ct);
+            if (latestLog != null)
+            {
+                existing.KondisiTerakhir = latestLog.KondisiFisik;
+                existing.UpdatedAt = DateTime.UtcNow;
+            }
+        }
+
+        await db.SaveChangesAsync(ct);
+        return Ok(new { imported, updated, totalBuildings = request.Buildings.Count });
+    }
+
     /* =========================================================
        SUBSIDEN GAMBUT
     ========================================================= */
