@@ -5,9 +5,9 @@ namespace AuthUtility.Tests;
 public sealed class WadMonitoringRulesTests
 {
     [Theory]
-    [InlineData("curah-hujan", "vw_ECSMonCurahHujan", "KodePersil")]
-    [InlineData("tmak", "vw_ECSMonTmak", "KodeBlok")]
-    [InlineData("tmat", "vw_ECSMonTmat", "KodePersil")]
+    [InlineData("curah-hujan", "vw_WadMonCurahHujan", "KodePersil")]
+    [InlineData("tmak", "vw_WadMonTmak", "KodeBlok")]
+    [InlineData("tmat", "vw_WadMonTmat", "KodePersil")]
     public void TryGetSource_UsesAnAllowlistedView(string parameter, string viewName, string positionColumn)
     {
         var found = WadMonitoringRules.TryGetSource(parameter, out var source);
@@ -35,7 +35,7 @@ public sealed class WadMonitoringRulesTests
             hasWilayah: false,
             hasPos: true);
 
-        Assert.Contains("FROM dbo.vw_ECSMonCurahHujan", sql);
+        Assert.Contains("FROM dbo.vw_WadMonCurahHujan", sql);
         Assert.Contains("v.Tanggal >= @startDate", sql);
         Assert.Contains("v.Tanggal < DATEADD(DAY, 1, @endDate)", sql);
         Assert.Contains("v.KodePersil = @pos", sql);
