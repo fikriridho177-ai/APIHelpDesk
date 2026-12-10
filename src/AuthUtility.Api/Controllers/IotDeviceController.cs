@@ -81,7 +81,7 @@ public class IotDeviceController(
                 "SourceType", "Lokasi", "Latitude", "Longitude",
                 "Controller", "Communication", "IntervalMenit", "Aktif"
             FROM "MstLogger"
-            WHERE (@sourceType IS NULL OR "SourceType" = @sourceType)
+            WHERE (@sourceType::text IS NULL OR "SourceType" = @sourceType::text)
             ORDER BY "SourceType", "NamaLogger";
             """;
 

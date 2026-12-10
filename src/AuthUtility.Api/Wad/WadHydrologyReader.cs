@@ -205,7 +205,7 @@ public static class WadHydrologyReader
         const string sql = """
             SELECT TRIM("KodePersil") AS "Pos", "Tanggal", "Pagi", "Sore"
             FROM "vw_ECSMonCurahHujan"
-            WHERE (@startDate IS NULL OR "Tanggal" >= @startDate)
+            WHERE (@startDate::date IS NULL OR "Tanggal" >= @startDate::date)
             ORDER BY "Tanggal"
             """;
 
