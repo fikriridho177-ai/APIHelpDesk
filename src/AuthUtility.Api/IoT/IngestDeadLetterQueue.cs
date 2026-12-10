@@ -16,7 +16,7 @@ public sealed class IngestDeadLetterQueue(
 {
     private const int MaxFileSizeBytes = 10 * 1024 * 1024;
     private const int MaxEntries = 50_000;
-    private const string DefaultDirectory = "data";
+    private const string DefaultDirectory = "App_Data/dead-letter";
     private const string FileName = "dead-letter-ingest.jsonl";
 
     private readonly Channel<DeadLetterEntry> _channel =
