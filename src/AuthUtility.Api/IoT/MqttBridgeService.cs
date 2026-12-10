@@ -50,7 +50,8 @@ public interface IIotMqttPublisher
 public sealed class MqttBridgeService(
     IServiceScopeFactory scopeFactory,
     IOptions<IotMqttOptions> options,
-    ILogger<MqttBridgeService> logger
+    ILogger<MqttBridgeService> logger,
+    IngestDeadLetterQueue deadLetter
 ) : BackgroundService, IIotMqttPublisher
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -102,6 +103,8 @@ public sealed class MqttBridgeService(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        deadLetter.Start();
+
         if (!_options.Enabled)
         {
             logger.LogInformation(
@@ -223,7 +226,7 @@ public sealed class MqttBridgeService(
         var builder = new MqttClientOptionsBuilder()
             .WithClientId($"helpdesk-api-{Environment.MachineName}")
             .WithTcpServer(uri.Host, port)
-            .WithCleanSession()
+            .WithCleanSession(false)
             .WithKeepAlivePeriod(TimeSpan.FromSeconds(30))
             .WithTimeout(TimeSpan.FromSeconds(15));
 
@@ -256,6 +259,8 @@ public sealed class MqttBridgeService(
                 catch (Exception ex)
                 {
                     logger.LogError(ex, "Gagal memproses pesan vendor MQTT {Topic}.", topic);
+                    var loggerCode = ExtractLoggerCodeFromPayload(payload);
+                    deadLetter.Enqueue("mqtt-bridge", loggerCode, topic, payload, ex.Message);
                 }
                 finally
                 {
@@ -284,6 +289,7 @@ public sealed class MqttBridgeService(
             catch (Exception ex)
             {
                 logger.LogError(ex, "Gagal memproses pesan MQTT {Topic}.", topic);
+                deadLetter.Enqueue("mqtt-bridge", deviceId, topic, payload, ex.Message);
             }
             finally
             {
@@ -856,6 +862,21 @@ public sealed class MqttBridgeService(
             if (value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var number)) return number;
             if (value.ValueKind == JsonValueKind.String && double.TryParse(value.GetString(), out var parsed)) return parsed;
         }
+        return null;
+    }
+
+    private static string? ExtractLoggerCodeFromPayload(string payload)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(payload);
+            var root = doc.RootElement;
+            if (root.TryGetProperty("logger", out var loggerObj) &&
+                loggerObj.ValueKind == JsonValueKind.Object &&
+                loggerObj.TryGetProperty("code", out var code))
+                return code.GetString();
+        }
+        catch { }
         return null;
     }
 

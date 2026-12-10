@@ -3,6 +3,7 @@ using System.Text.Json;
 using AuthUtility.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 using System.Data.Common;
+using Npgsql;
 
 namespace AuthUtility.Api.IoT;
 
@@ -58,6 +59,45 @@ public sealed class LegacyLoggerDataStore(
         if (string.IsNullOrEmpty(loggerCode))
             return null;
 
+        const int maxAttempts = 3;
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            try
+            {
+                return await ExecuteSaveAsync(request, sensorTime, payloadRaw, loggerCode, ct);
+            }
+            catch (Exception ex) when (attempt < maxAttempts && IsTransient(ex))
+            {
+                logger.LogWarning(ex,
+                    "Ingest legacy {LoggerCode} gagal (percobaan {Attempt}/{Max}); mencoba lagi.",
+                    loggerCode, attempt, maxAttempts);
+                await Task.Delay(TimeSpan.FromMilliseconds(200 * (1 << (attempt - 1))), ct);
+            }
+        }
+
+        throw new InvalidOperationException("Unreachable");
+    }
+
+    private static bool IsTransient(Exception ex)
+    {
+        if (ex is NpgsqlException npgsqlEx && npgsqlEx.IsTransient)
+            return true;
+        if (ex is TimeoutException)
+            return true;
+        if (ex is System.IO.IOException)
+            return true;
+        if (ex.InnerException is not null && IsTransient(ex.InnerException))
+            return true;
+        return false;
+    }
+
+    private async Task<LegacyIngestOutcome?> ExecuteSaveAsync(
+        LegacySaveRequest request,
+        DateTime sensorTime,
+        string payloadRaw,
+        string loggerCode,
+        CancellationToken ct)
+    {
         DbConnection? connection = null;
         DbTransaction? transaction = null;
 
@@ -203,9 +243,10 @@ public sealed class LegacyLoggerDataStore(
     {
         await using var cmd = connection.CreateCommand();
         cmd.CommandText = """
-            SELECT TOP (1) LoggerID, LoggerCode
-            FROM MstLogger
-            WHERE LoggerCode = @LoggerCode AND Aktif = 1
+            SELECT "LoggerID", "LoggerCode"
+            FROM "MstLogger"
+            WHERE "LoggerCode" = @LoggerCode AND "Aktif" = TRUE
+            LIMIT 1
             """;
         AddParam(cmd, "@LoggerCode", loggerCode);
 
@@ -228,9 +269,10 @@ public sealed class LegacyLoggerDataStore(
         {
             find.Transaction = transaction;
             find.CommandText = """
-                SELECT TOP (1) RawID
-                FROM TrnLoggerRawHdr
-                WHERE LoggerID = @LoggerID AND TanggalSensor = @TanggalSensor
+                SELECT "RawID"
+                FROM "TrnLoggerRawHdr"
+                WHERE "LoggerID" = @LoggerID AND "TanggalSensor" = @TanggalSensor
+                LIMIT 1
                 """;
             AddParam(find, "@LoggerID", loggerId);
             AddParam(find, "@TanggalSensor", sensorTime);
@@ -243,9 +285,9 @@ public sealed class LegacyLoggerDataStore(
                 await using var update = connection.CreateCommand();
                 update.Transaction = transaction;
                 update.CommandText = """
-                    UPDATE TrnLoggerRawHdr
-                    SET Ket = @Ket, PayloadRaw = @PayloadRaw
-                    WHERE RawID = @RawID
+                    UPDATE "TrnLoggerRawHdr"
+                    SET "Ket" = @Ket, "PayloadRaw" = @PayloadRaw
+                    WHERE "RawID" = @RawID
                     """;
                 AddParam(update, "@RawID", rawId);
                 AddParam(update, "@Ket", ket);
@@ -259,11 +301,11 @@ public sealed class LegacyLoggerDataStore(
         await using var insert = connection.CreateCommand();
         insert.Transaction = transaction;
         insert.CommandText = """
-            INSERT INTO TrnLoggerRawHdr
-                (LoggerID, TanggalSensor, ReceivedAt, Ket, PayloadRaw)
-            OUTPUT INSERTED.RawID
+            INSERT INTO "TrnLoggerRawHdr"
+                ("LoggerID", "TanggalSensor", "ReceivedAt", "Ket", "PayloadRaw")
             VALUES
-                (@LoggerID, @TanggalSensor, GETDATE(), @Ket, @PayloadRaw)
+                (@LoggerID, @TanggalSensor, NOW(), @Ket, @PayloadRaw)
+            RETURNING "RawID"
             """;
         AddParam(insert, "@LoggerID", loggerId);
         AddParam(insert, "@TanggalSensor", sensorTime);
@@ -287,13 +329,14 @@ public sealed class LegacyLoggerDataStore(
         await using var cmd = connection.CreateCommand();
         cmd.Transaction = transaction;
         cmd.CommandText = """
-            SELECT TOP (1) SP.SensorParameterID, SP.OutputUnit
-            FROM MstSensorParameter AS SP
-            INNER JOIN MstSensor AS S ON S.SensorID = SP.SensorID
-            WHERE S.LoggerID = @LoggerID
-              AND SP.ParameterCode = @ParameterCode
-              AND S.Aktif = 1
-              AND SP.Aktif = 1
+            SELECT SP."SensorParameterID", SP."OutputUnit"
+            FROM "MstSensorParameter" AS SP
+            INNER JOIN "MstSensor" AS S ON S."SensorID" = SP."SensorID"
+            WHERE S."LoggerID" = @LoggerID
+              AND SP."ParameterCode" = @ParameterCode
+              AND S."Aktif" = TRUE
+              AND SP."Aktif" = TRUE
+            LIMIT 1
             """;
         AddParam(cmd, "@LoggerID", loggerId);
         AddParam(cmd, "@ParameterCode", parameterCode);
@@ -320,10 +363,11 @@ public sealed class LegacyLoggerDataStore(
         {
             find.Transaction = transaction;
             find.CommandText = """
-                SELECT TOP (1) RawDtlID
-                FROM TrnLoggerRawDtl
-                WHERE RawID = @RawID AND SensorParameterID = @SensorParameterID
-                ORDER BY RawDtlID DESC
+                SELECT "RawDtlID"
+                FROM "TrnLoggerRawDtl"
+                WHERE "RawID" = @RawID AND "SensorParameterID" = @SensorParameterID
+                ORDER BY "RawDtlID" DESC
+                LIMIT 1
                 """;
             AddParam(find, "@RawID", rawId);
             AddParam(find, "@SensorParameterID", sensorParameterId);
@@ -336,9 +380,9 @@ public sealed class LegacyLoggerDataStore(
                 await using var update = connection.CreateCommand();
                 update.Transaction = transaction;
                 update.CommandText = """
-                    UPDATE TrnLoggerRawDtl
-                    SET RawValue = @RawValue, RawText = @RawText, StatusData = @StatusData
-                    WHERE RawDtlID = @RawDtlID
+                    UPDATE "TrnLoggerRawDtl"
+                    SET "RawValue" = @RawValue, "RawText" = @RawText, "StatusData" = @StatusData
+                    WHERE "RawDtlID" = @RawDtlID
                     """;
                 AddParam(update, "@RawDtlID", rawDtlId);
                 AddParam(update, "@RawValue", rawNumeric);
@@ -353,11 +397,11 @@ public sealed class LegacyLoggerDataStore(
         await using var insert = connection.CreateCommand();
         insert.Transaction = transaction;
         insert.CommandText = """
-            INSERT INTO TrnLoggerRawDtl
-                (RawID, SensorParameterID, RawValue, RawText, StatusData, CreatedDate)
-            OUTPUT INSERTED.RawDtlID
+            INSERT INTO "TrnLoggerRawDtl"
+                ("RawID", "SensorParameterID", "RawValue", "RawText", "StatusData", "CreatedDate")
             VALUES
-                (@RawID, @SensorParameterID, @RawValue, @RawText, @StatusData, GETDATE())
+                (@RawID, @SensorParameterID, @RawValue, @RawText, @StatusData, NOW())
+            RETURNING "RawDtlID"
             """;
         AddParam(insert, "@RawID", rawId);
         AddParam(insert, "@SensorParameterID", sensorParameterId);
@@ -386,9 +430,10 @@ public sealed class LegacyLoggerDataStore(
         {
             find.Transaction = transaction;
             find.CommandText = """
-                SELECT TOP (1) StatusID
-                FROM TrnLoggerStatus
-                WHERE LoggerID = @LoggerID
+                SELECT "StatusID"
+                FROM "TrnLoggerStatus"
+                WHERE "LoggerID" = @LoggerID
+                LIMIT 1
                 """;
             AddParam(find, "@LoggerID", loggerId);
 
@@ -398,15 +443,15 @@ public sealed class LegacyLoggerDataStore(
                 await using var update = connection.CreateCommand();
                 update.Transaction = transaction;
                 update.CommandText = """
-                    UPDATE TrnLoggerStatus
-                    SET Tanggal = @Tanggal,
-                        RSSI = @RSSI,
-                        WiFiConnected = @WiFiConnected,
-                        MQTTConnected = @MQTTConnected,
-                        UptimeSec = @UptimeSec,
-                        FreeHeap = @FreeHeap,
-                        Ket = @Ket
-                    WHERE LoggerID = @LoggerID
+                    UPDATE "TrnLoggerStatus"
+                    SET "Tanggal" = @Tanggal,
+                        "RSSI" = @RSSI,
+                        "WiFiConnected" = @WiFiConnected,
+                        "MQTTConnected" = @MQTTConnected,
+                        "UptimeSec" = @UptimeSec,
+                        "FreeHeap" = @FreeHeap,
+                        "Ket" = @Ket
+                    WHERE "LoggerID" = @LoggerID
                     """;
                 AddParam(update, "@LoggerID", loggerId);
                 AddStatusParameters(update, sensorTime, device, ket);
@@ -419,8 +464,8 @@ public sealed class LegacyLoggerDataStore(
         await using var insert = connection.CreateCommand();
         insert.Transaction = transaction;
         insert.CommandText = """
-            INSERT INTO TrnLoggerStatus
-                (LoggerID, Tanggal, RSSI, WiFiConnected, MQTTConnected, UptimeSec, FreeHeap, Ket)
+            INSERT INTO "TrnLoggerStatus"
+                ("LoggerID", "Tanggal", "RSSI", "WiFiConnected", "MQTTConnected", "UptimeSec", "FreeHeap", "Ket")
             VALUES
                 (@LoggerID, @Tanggal, @RSSI, @WiFiConnected, @MQTTConnected, @UptimeSec, @FreeHeap, @Ket)
             """;

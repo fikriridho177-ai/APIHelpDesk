@@ -14,8 +14,8 @@ public sealed class IotTelemetryRetentionOptions
 /// <summary>
 /// Riwayat mqtt-telemetry hanya dipakai untuk inspeksi 24 jam terakhir.
 /// Baris yang lebih lama dihapus dari PostgreSQL agar IotDeviceReport tidak
-/// tumbuh tanpa batas. Jalur pengiriman ke MyKTTATest (SQL Server) tidak
-/// disentuh karena hanya tabel AppDbContext ini yang dibersihkan.
+/// tumbuh tanpa batas. Data sensor di MyKTTATest (PostgreSQL) tidak disentuh
+/// karena hanya tabel AppDbContext ini yang dibersihkan.
 /// </summary>
 public sealed class IotTelemetryRetentionService(
     IServiceScopeFactory scopeFactory,

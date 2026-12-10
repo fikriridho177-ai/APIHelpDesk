@@ -306,12 +306,19 @@ public partial class LayananController(AppDbContext db) : ControllerBase
 
     // Ringkasan jumlah pengajuan per status (untuk dashboard).
     [HttpGet("summary")]
-    public async Task<IActionResult> GetSummary(bool mine = false)
+    public async Task<IActionResult> GetSummary(bool mine = false, string? menuCode = null)
     {
         var access = await LayananAccess.LoadAsync(db, CurrentUserId);
         if (access == null) return Forbid();
 
         var requests = await QueryVisible(access, mine);
+
+        if (!string.IsNullOrWhiteSpace(menuCode))
+        {
+            var menuIds = GetMenuAndDescendantIds(access, menuCode.Trim());
+            requests = requests.Where(x => menuIds.Contains(x.MenuId)).ToList();
+        }
+
         int Count(params string[] statuses) => requests.Count(x => statuses.Contains(x.Status));
 
         return Ok(new LynSummaryDto(

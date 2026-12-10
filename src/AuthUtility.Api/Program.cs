@@ -199,6 +199,14 @@ builder.Services.AddDbContext<MyKTTATestDbContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("MyKTTATestConnection")));
 builder.Services.AddScoped<LegacyLoggerDataStore>();
 
+builder.Services.AddSingleton(sp =>
+{
+    var dlq = new AuthUtility.Api.IoT.IngestDeadLetterQueue(
+        sp.GetRequiredService<ILogger<AuthUtility.Api.IoT.IngestDeadLetterQueue>>());
+    dlq.Configure(sp.GetRequiredService<IHostEnvironment>().ContentRootPath);
+    return dlq;
+});
+
 builder.Services.AddScoped<
     IPasswordHasher<UtlUser>,
     PasswordHasher<UtlUser>

@@ -347,7 +347,15 @@ public class WadReportsController(
             if (!await HasPermission(DashboardMenu, MenuPermission.Read)) return Forbid();
             if (iotDb == null)
                 return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Sumber data logger WAD tidak tersedia." });
-            return Ok(await WadDashboardService.BuildAsync(db, iotDb, ct));
+            try
+            {
+                return Ok(await WadDashboardService.BuildAsync(db, iotDb, ct));
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                    new { message = "Sumber data logger WAD belum dapat dimuat. Periksa apakah migrasi database sudah dijalankan.", detail = ex.Message });
+            }
         }
 
         var normalizedModule = NormalizeModule(module);

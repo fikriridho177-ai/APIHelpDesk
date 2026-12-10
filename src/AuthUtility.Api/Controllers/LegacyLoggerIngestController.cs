@@ -16,6 +16,7 @@ namespace AuthUtility.Api.Controllers;
 public class LegacyLoggerIngestController(
     LegacyLoggerDataStore store,
     IConfiguration configuration,
+    IngestDeadLetterQueue deadLetter,
     ILogger<LegacyLoggerIngestController> logger
 ) : ControllerBase
 {
@@ -99,6 +100,7 @@ public class LegacyLoggerIngestController(
         }
         catch (Exception ex)
         {
+            deadLetter.Enqueue("http-ingest", loggerCode, null, body, ex.Message);
             return StatusCode(500, new { status = "error", message = ex.Message });
         }
     }
