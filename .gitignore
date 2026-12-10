@@ -46,3 +46,5 @@ Thumbs.db
 **/appsettings.json
 **/appsettings.*.json
 !**/appsettings.example.json
+*.jsonl
+App_Data/
