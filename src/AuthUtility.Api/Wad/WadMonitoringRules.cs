@@ -24,7 +24,7 @@ public static class WadMonitoringRules
         {
             ["curah-hujan"] = new(
                 "curah-hujan",
-                "vw_ECSMonCurahHujan",
+                "vw_WadMonCurahHujan",
                 "KodePersil",
                 null,
                 "Pagi",
@@ -35,7 +35,7 @@ public static class WadMonitoringRules
                 "UserID"),
             ["tmak"] = new(
                 "tmak",
-                "vw_ECSMonTmak",
+                "vw_WadMonTmak",
                 "KodeBlok",
                 "KodeWilayah",
                 "Nilai",
@@ -48,7 +48,7 @@ public static class WadMonitoringRules
                 "M.\"KodeWilayah\""),
             ["tmat"] = new(
                 "tmat",
-                "vw_ECSMonTmat",
+                "vw_WadMonTmat",
                 "KodePersil",
                 "KodeWilayah",
                 "Nilai",

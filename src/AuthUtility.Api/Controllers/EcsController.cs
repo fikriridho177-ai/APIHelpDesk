@@ -72,7 +72,7 @@ public class EcsController(
     public Task<IActionResult> GetTmak(string date1, string date2) =>
         Query(date1, date2, @"
             SELECT ""Tanggal"", ""KodeBlok"", ""Nilai"", ""KoordinatX"", ""KoordinatY"", ""ket""
-            FROM ""vw_ECSMonTmak""
+            FROM ""vw_WadMonTmak""
             WHERE ""Tanggal""::date BETWEEN @date1 AND @date2
               AND ""UserID"" = @userid
             ORDER BY ""Tanggal""",

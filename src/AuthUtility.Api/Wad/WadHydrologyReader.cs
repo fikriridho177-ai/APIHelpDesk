@@ -29,7 +29,7 @@ public static class WadHydrologyReader
                     "Tanggal",
                     "ket" AS "Keterangan",
                     ROW_NUMBER() OVER (PARTITION BY TRIM("KodeBlok") ORDER BY "Tanggal" DESC, "Nilai" DESC) AS "RowNumber"
-                FROM "vw_ECSMonTmak"
+                FROM "vw_WadMonTmak"
             ) AS Latest
             WHERE "RowNumber" = 1
             """;
@@ -61,7 +61,7 @@ public static class WadHydrologyReader
                     "Nilai",
                     "Tanggal",
                     ROW_NUMBER() OVER (PARTITION BY TRIM("KodePersil") ORDER BY "Tanggal" DESC, "Nilai" DESC) AS "RowNumber"
-                FROM "vw_ECSMonTmat"
+                FROM "vw_WadMonTmat"
             ) AS Latest
             WHERE "RowNumber" = 1
             """;
@@ -80,7 +80,7 @@ public static class WadHydrologyReader
         MyKTTATestDbContext db,
         CancellationToken ct)
     {
-        const string sql = "SELECT DISTINCT TRIM(\"KodePersil\") AS \"Pos\" FROM \"vw_ECSMonCurahHujan\" ORDER BY \"Pos\"";
+        const string sql = "SELECT DISTINCT TRIM(\"KodePersil\") AS \"Pos\" FROM \"vw_WadMonCurahHujan\" ORDER BY \"Pos\"";
         var result = new List<string>();
         foreach (var row in await ReadRowsAsync(db, sql, ct: ct))
         {
@@ -94,7 +94,7 @@ public static class WadHydrologyReader
         MyKTTATestDbContext db,
         CancellationToken ct)
     {
-        const string sql = "SELECT DISTINCT TRIM(\"KodeBlok\") AS \"Pos\" FROM \"vw_ECSMonTmak\" ORDER BY \"Pos\"";
+        const string sql = "SELECT DISTINCT TRIM(\"KodeBlok\") AS \"Pos\" FROM \"vw_WadMonTmak\" ORDER BY \"Pos\"";
         var result = new List<string>();
         foreach (var row in await ReadRowsAsync(db, sql, ct: ct))
         {
@@ -110,7 +110,7 @@ public static class WadHydrologyReader
     {
         const string sql = """
             SELECT DISTINCT TRIM("KodePersil") AS "Pos", TRIM("KodeWilayah") AS "Wilayah"
-            FROM "vw_ECSMonTmat"
+            FROM "vw_WadMonTmat"
             ORDER BY "Pos"
             """;
         var result = new List<TmatPoint>();
@@ -130,7 +130,7 @@ public static class WadHydrologyReader
     {
         const string sql = """
             SELECT TRIM("KodePersil") AS "Pos", "Tanggal", "Pagi", "Sore"
-            FROM "vw_ECSMonCurahHujan"
+            FROM "vw_WadMonCurahHujan"
             WHERE "Tanggal" >= @start AND "Tanggal" < @end
             ORDER BY "Tanggal"
             """;
@@ -155,7 +155,7 @@ public static class WadHydrologyReader
     {
         const string sql = """
             SELECT TRIM("KodeBlok") AS "Pos", "Tanggal", "Nilai"
-            FROM "vw_ECSMonTmak"
+            FROM "vw_WadMonTmak"
             WHERE "Tanggal" >= @start AND "Tanggal" < @end
             ORDER BY "Tanggal"
             """;
@@ -180,7 +180,7 @@ public static class WadHydrologyReader
     {
         const string sql = """
             SELECT TRIM("KodePersil") AS "Pos", TRIM("KodeWilayah") AS "Wilayah", "Tanggal", "Nilai"
-            FROM "vw_ECSMonTmat"
+            FROM "vw_WadMonTmat"
             WHERE "Tanggal" >= @start AND "Tanggal" < @end
             ORDER BY "Tanggal"
             """;
@@ -204,7 +204,7 @@ public static class WadHydrologyReader
     {
         const string sql = """
             SELECT TRIM("KodePersil") AS "Pos", "Tanggal", "Pagi", "Sore"
-            FROM "vw_ECSMonCurahHujan"
+            FROM "vw_WadMonCurahHujan"
             WHERE (@startDate::date IS NULL OR "Tanggal" >= @startDate::date)
             ORDER BY "Tanggal"
             """;
