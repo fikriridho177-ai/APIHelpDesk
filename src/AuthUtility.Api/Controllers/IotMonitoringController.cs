@@ -123,8 +123,8 @@ public class IotMonitoringController(
                 ON V."RawID" = H."RawID"
 
             WHERE
-                (@sourceType IS NULL
-                    OR L."SourceType" = @sourceType)
+                (@sourceType::text IS NULL
+                    OR L."SourceType" = @sourceType::text)
 
             ORDER BY
                 L."SourceType",
