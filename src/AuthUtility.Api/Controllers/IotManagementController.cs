@@ -95,6 +95,16 @@ public sealed class IotManagementController(
         return Ok(candidates.Where(entry => !registered.Contains(entry.DeviceId)));
     }
 
+    [HttpGet("loggers")]
+    public async Task<IActionResult> ListLoggers()
+    {
+        if (!await HasAccess(MenuPermission.Read))
+            return Forbid();
+
+        var loggers = await LoadLoggerMap(HttpContext.RequestAborted);
+        return Ok(loggers.Select(kvp => new { id = kvp.Key, code = kvp.Value.Code, name = kvp.Value.Name }));
+    }
+
     [HttpPost("devices")]
     public async Task<IActionResult> ProvisionDevice([FromBody] IotDeviceProvisionRequest request)
     {
@@ -941,22 +951,29 @@ public sealed class IotManagementController(
 
     private async Task<Dictionary<int, (string Code, string Name)>> LoadLoggerMap(CancellationToken ct)
     {
-        var connection = loggerDb.Database.GetDbConnection();
-        if (connection.State != System.Data.ConnectionState.Open)
-            await connection.OpenAsync(ct);
-
-        await using var cmd = connection.CreateCommand();
-        cmd.CommandText = """
-            SELECT "LoggerID", "LoggerCode", "NamaLogger"
-            FROM "MstLogger"
-            WHERE "Aktif" = TRUE
-            """;
-
         var map = new Dictionary<int, (string, string)>();
-        await using var reader = await cmd.ExecuteReaderAsync(ct);
-        while (await reader.ReadAsync(ct))
+        try
         {
-            map[reader.GetInt32(0)] = (reader.GetString(1), reader.GetString(2));
+            var connection = loggerDb.Database.GetDbConnection();
+            if (connection.State != System.Data.ConnectionState.Open)
+                await connection.OpenAsync(ct);
+
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = """
+                SELECT "LoggerID", "LoggerCode", "NamaLogger"
+                FROM "MstLogger"
+                WHERE "Aktif" = TRUE
+                """;
+
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                map[reader.GetInt32(0)] = (reader.GetString(1), reader.GetString(2));
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Gagal memuat daftar logger dari MstLogger");
         }
         return map;
     }

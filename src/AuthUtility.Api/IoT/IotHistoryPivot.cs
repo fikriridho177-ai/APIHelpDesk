@@ -9,97 +9,155 @@ public static class IotHistoryPivot
         DateTime.SpecifyKind(wib, DateTimeKind.Unspecified), TimeSpan.FromHours(7)).UtcDateTime;
 
     public static string Sql(bool ascending) => $$"""
-        DECLARE @watermark bigint = COALESCE(@snapshotRawId,
-            (SELECT MAX(RawID) FROM dbo.TrnLoggerRawHdr WHERE LoggerID = @loggerId));
-        DECLARE @now datetime2 = DATEADD(hour, 7, SYSUTCDATETIME());
-        -- Kolom untuk semua parameter yang masih punya baris mentah dalam 30 hari terakhir.
-        -- Nilai boleh NULL (sensor gagal baca) agar kolom tetap tampil.
-        DECLARE @activeSince datetime2 = DATEADD(day, -30, @now);
-        SELECT H.RawID, H.LoggerID, H.TanggalSensor, H.ReceivedAt,
-            CASE @aggregation
-                WHEN 'hour' THEN DATETIME2FROMPARTS(YEAR(H.TanggalSensor), MONTH(H.TanggalSensor), DAY(H.TanggalSensor), DATEPART(hour, H.TanggalSensor), 0, 0, 0, 7)
-                WHEN 'day' THEN CONVERT(datetime2(7), CONVERT(date, H.TanggalSensor))
-                WHEN 'month' THEN DATETIME2FROMPARTS(YEAR(H.TanggalSensor), MONTH(H.TanggalSensor), 1, 0, 0, 0, 0, 7)
-                ELSE H.TanggalSensor END AS Bucket
-        INTO #HistoryHeaders
-        FROM dbo.TrnLoggerRawHdr AS H
-        WHERE H.LoggerID = @loggerId AND H.TanggalSensor >= @from AND H.TanggalSensor < @to
-          AND H.RawID <= @watermark;
-
-        SELECT Bucket INTO #HistoryTimes FROM #HistoryHeaders GROUP BY Bucket;
-        SELECT COUNT_BIG(*) AS Total, COALESCE(@watermark, 0) AS SnapshotRawId FROM #HistoryTimes;
-
-        WITH ParameterIds AS (
-            SELECT DISTINCT RD.SensorParameterID
-            FROM dbo.TrnLoggerRawDtl RD
-            INNER JOIN dbo.TrnLoggerRawHdr H ON H.RawID = RD.RawID
-            INNER JOIN dbo.MstSensorParameter P ON P.SensorParameterID = RD.SensorParameterID
-            INNER JOIN dbo.MstSensor S ON S.SensorID = P.SensorID
-            WHERE H.LoggerID = @loggerId AND H.RawID <= @watermark
-              AND H.TanggalSensor >= @activeSince AND H.TanggalSensor <= @now
-              AND S.Aktif = 1 AND P.Aktif = 1
-        )
-        SELECT P.SensorParameterID, P.ParameterCode, P.NamaParameter,
-            COALESCE(V.Satuan, P.OutputUnit) AS Satuan
-        FROM ParameterIds I
-        INNER JOIN dbo.MstSensorParameter P ON P.SensorParameterID = I.SensorParameterID
-        OUTER APPLY (
-            SELECT TOP (1) Satuan FROM dbo.vw_WadLoggerKalibrasi
-            WHERE LoggerID = @loggerId AND SensorParameterID = I.SensorParameterID
-              AND NULLIF(LTRIM(RTRIM(Satuan)), '') IS NOT NULL
-            ORDER BY SensorCode, ParameterCode, Satuan
-        ) V
-        ORDER BY P.SensorParameterID;
-
-        SELECT Bucket INTO #HistoryPage FROM #HistoryTimes
-        ORDER BY Bucket {{(ascending ? "ASC" : "DESC")}}
-        OFFSET @offset ROWS FETCH NEXT @pageSize ROWS ONLY;
-
-        WITH Ranked AS (
-            SELECT H.Bucket, H.RawID, H.ReceivedAt, V.SensorParameterID, V.NilaiKalibrasi,
+        WITH watermark AS (
+            SELECT COALESCE(@snapshotRawId, MAX("RawID")) AS val
+            FROM "TrnLoggerRawHdr"
+            WHERE "LoggerID" = @loggerId
+        ),
+        now_cte AS (
+            SELECT now() + INTERVAL '7 hours' AS val
+        ),
+        active_since_cte AS (
+            SELECT (SELECT val FROM now_cte) - INTERVAL '30 days' AS val
+        ),
+        HistoryHeaders AS (
+            SELECT H."RawID", H."LoggerID", H."TanggalSensor", H."ReceivedAt",
+                CASE @aggregation
+                    WHEN 'hour' THEN date_trunc('hour', H."TanggalSensor")
+                    WHEN 'day' THEN date_trunc('day', H."TanggalSensor")::timestamptz
+                    WHEN 'month' THEN date_trunc('month', H."TanggalSensor")
+                    ELSE H."TanggalSensor"
+                END AS "Bucket"
+            FROM "TrnLoggerRawHdr" AS H
+            CROSS JOIN watermark
+            WHERE H."LoggerID" = @loggerId
+              AND H."TanggalSensor" >= @from
+              AND H."TanggalSensor" < @to
+              AND H."RawID" <= watermark.val
+        ),
+        HistoryTimes AS (
+            SELECT "Bucket" FROM HistoryHeaders GROUP BY "Bucket"
+        ),
+        total_cte AS (
+            SELECT COUNT(*) AS total, COALESCE((SELECT val FROM watermark), 0) AS snapshot
+            FROM HistoryTimes
+        ),
+        ParameterIds AS (
+            SELECT DISTINCT RD."SensorParameterID"
+            FROM "TrnLoggerRawDtl" RD
+            INNER JOIN "TrnLoggerRawHdr" H ON H."RawID" = RD."RawID"
+            INNER JOIN "MstSensorParameter" P ON P."SensorParameterID" = RD."SensorParameterID"
+            INNER JOIN "MstSensor" S ON S."SensorID" = P."SensorID"
+            CROSS JOIN active_since_cte
+            CROSS JOIN now_cte
+            WHERE H."LoggerID" = @loggerId
+              AND H."RawID" <= (SELECT val FROM watermark)
+              AND H."TanggalSensor" >= active_since_cte.val
+              AND H."TanggalSensor" <= now_cte.val
+              AND S."Aktif" = TRUE
+              AND P."Aktif" = TRUE
+        ),
+        parameters AS (
+            SELECT P."SensorParameterID", P."ParameterCode", P."NamaParameter",
+                COALESCE(V."Satuan", P."OutputUnit") AS "Satuan"
+            FROM ParameterIds I
+            INNER JOIN "MstSensorParameter" P ON P."SensorParameterID" = I."SensorParameterID"
+            LEFT JOIN LATERAL (
+                SELECT "Satuan" FROM "vw_WadLoggerKalibrasi"
+                WHERE "LoggerID" = @loggerId AND "SensorParameterID" = I."SensorParameterID"
+                  AND NULLIF(TRIM("Satuan"), '') IS NOT NULL
+                ORDER BY "SensorCode", "ParameterCode", "Satuan"
+                LIMIT 1
+            ) V ON TRUE
+            ORDER BY P."SensorParameterID"
+        ),
+        HistoryPage AS (
+            SELECT "Bucket" FROM HistoryTimes
+            ORDER BY "Bucket" {{(ascending ? "ASC" : "DESC")}}
+            OFFSET @offset LIMIT @pageSize
+        ),
+        Ranked AS (
+            SELECT H."Bucket", H."RawID", H."ReceivedAt", V."SensorParameterID", V."NilaiKalibrasi",
                 ROW_NUMBER() OVER (
-                    PARTITION BY H.LoggerID, H.TanggalSensor, V.SensorParameterID
-                    ORDER BY H.ReceivedAt DESC, H.RawID DESC, V.RawDtlID DESC
-                ) AS Revision
-            FROM #HistoryHeaders H
-            INNER JOIN #HistoryPage T ON T.Bucket = H.Bucket
-            INNER JOIN dbo.vw_WadLoggerKalibrasi V ON V.RawID = H.RawID
-            WHERE V.StatusKalibrasi = 'OK' AND V.NilaiKalibrasi IS NOT NULL
+                    PARTITION BY H."LoggerID", H."TanggalSensor", V."SensorParameterID"
+                    ORDER BY H."ReceivedAt" DESC, H."RawID" DESC, V."RawDtlID" DESC
+                ) AS "Revision"
+            FROM HistoryHeaders H
+            INNER JOIN HistoryPage T ON T."Bucket" = H."Bucket"
+            INNER JOIN "vw_WadLoggerKalibrasi" V ON V."RawID" = H."RawID"
+            WHERE V."StatusKalibrasi" = 'OK' AND V."NilaiKalibrasi" IS NOT NULL
         )
-        SELECT Bucket, SensorParameterID, MAX(RawID), MAX(ReceivedAt),
-            CASE WHEN @aggregation = 'sample' THEN MAX(NilaiKalibrasi)
-                 WHEN @aggregationMode = 'sum' THEN SUM(NilaiKalibrasi)
-                 ELSE AVG(NilaiKalibrasi) END AS Value
-        FROM Ranked WHERE Revision = 1
-        GROUP BY Bucket, SensorParameterID
-        ORDER BY Bucket {{(ascending ? "ASC" : "DESC")}}, SensorParameterID;
-        DROP TABLE #HistoryPage, #HistoryTimes, #HistoryHeaders;
+        SELECT 'total' AS result_type, total, snapshot, 0::INTEGER AS sensor_parameter_id,
+            NULL::VARCHAR AS parameter_code, NULL::VARCHAR AS nama_parameter,
+            NULL::VARCHAR AS satuan, NULL::TIMESTAMPTZ AS bucket,
+            NULL::BIGINT AS raw_id, NULL::TIMESTAMPTZ AS received_at,
+            NULL::NUMERIC AS value
+        FROM total_cte
+
+        UNION ALL
+
+        SELECT 'parameter' AS result_type, 0::BIGINT AS total, 0::BIGINT AS snapshot,
+            "SensorParameterID", "ParameterCode", "NamaParameter", "Satuan",
+            NULL::TIMESTAMPTZ AS bucket, NULL::BIGINT AS raw_id,
+            NULL::TIMESTAMPTZ AS received_at, NULL::NUMERIC AS value
+        FROM parameters
+
+        UNION ALL
+
+        SELECT 'data' AS result_type, 0::BIGINT AS total, 0::BIGINT AS snapshot,
+            "SensorParameterID", NULL::VARCHAR AS parameter_code, NULL::VARCHAR AS nama_parameter,
+            NULL::VARCHAR AS satuan, "Bucket", MAX("RawID"), MAX("ReceivedAt"),
+            CASE WHEN @aggregation = 'sample' THEN MAX("NilaiKalibrasi")
+                 WHEN @aggregationMode = 'sum' THEN SUM("NilaiKalibrasi")
+                 ELSE AVG("NilaiKalibrasi") END AS value
+        FROM Ranked WHERE "Revision" = 1
+        GROUP BY "Bucket", "SensorParameterID"
+        ORDER BY 1, 7 {{(ascending ? "ASC" : "DESC")}}, 4;
         """;
 
     public static async Task<Result> Read(DbDataReader reader, int loggerId, int page, int pageSize, string aggregation, CancellationToken ct)
     {
-        await reader.ReadAsync(ct);
-        var total = reader.GetInt64(0);
-        var snapshot = reader.GetInt64(1);
-        await reader.NextResultAsync(ct);
+        long total = 0;
+        long snapshot = 0;
         var parameters = new List<Parameter>();
-        while (await reader.ReadAsync(ct))
-            parameters.Add(new Parameter(reader.GetInt32(0), Text(reader, 1), Text(reader, 2), Text(reader, 3), true));
-        await reader.NextResultAsync(ct);
         var rows = new List<Row>();
         Row? current = null;
+
         while (await reader.ReadAsync(ct))
         {
-            var ts = ToUtc(reader.GetDateTime(0));
-            if (current?.Ts != ts)
+            var resultType = reader.IsDBNull(0) ? null : reader.GetString(0);
+
+            if (resultType == "total")
             {
-                current = new Row(loggerId, ts, new Dictionary<string, string?>());
-                rows.Add(current);
+                total = reader.GetInt64(1);
+                snapshot = reader.GetInt64(2);
             }
-            if (!reader.IsDBNull(1))
-                current.Data[reader.GetInt32(1).ToString(CultureInfo.InvariantCulture)] = reader.IsDBNull(4)
-                    ? null : reader.GetDecimal(4).ToString(CultureInfo.InvariantCulture);
+            else if (resultType == "parameter")
+            {
+                parameters.Add(new Parameter(
+                    reader.GetInt32(3),
+                    Text(reader, 4),
+                    Text(reader, 5),
+                    Text(reader, 6),
+                    true));
+            }
+            else if (resultType == "data")
+            {
+                var ts = ToUtc(reader.GetDateTime(7));
+                if (current?.Ts != ts)
+                {
+                    current = new Row(loggerId, ts, new Dictionary<string, string?>());
+                    rows.Add(current);
+                }
+                if (!reader.IsDBNull(3))
+                {
+                    var sensorParamId = reader.GetInt32(3).ToString(CultureInfo.InvariantCulture);
+                    current.Data[sensorParamId] = reader.IsDBNull(10)
+                        ? null : reader.GetDecimal(10).ToString(CultureInfo.InvariantCulture);
+                }
+            }
         }
+
         return new Result(loggerId, total, page, pageSize, snapshot, aggregation, "Asia/Jakarta", parameters, rows);
     }
 

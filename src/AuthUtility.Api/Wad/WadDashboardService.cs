@@ -157,21 +157,22 @@ public static class WadDashboardService
     {
         const string sql = """
             SELECT
-                L.Aktif,
-                L.IntervalMenit,
-                L.SourceType,
-                X.AgeSeconds,
-                X.ReceivedAt
-            FROM dbo.MstLogger AS L
-            OUTER APPLY
+                L."Aktif",
+                L."IntervalMenit",
+                L."SourceType",
+                X."AgeSeconds",
+                X."ReceivedAt"
+            FROM "MstLogger" AS L
+            LEFT JOIN LATERAL
             (
-                SELECT TOP (1)
-                    DATEDIFF(SECOND, H.ReceivedAt, SYSUTCDATETIME()) AS AgeSeconds,
-                    H.ReceivedAt
-                FROM dbo.TrnLoggerRawHdr AS H
-                WHERE H.LoggerID = L.LoggerID
-                ORDER BY H.ReceivedAt DESC, H.RawID DESC
-            ) AS X
+                SELECT
+                    EXTRACT(EPOCH FROM (now() AT TIME ZONE 'UTC' - H."ReceivedAt"))::INTEGER AS "AgeSeconds",
+                    H."ReceivedAt"
+                FROM "TrnLoggerRawHdr" AS H
+                WHERE H."LoggerID" = L."LoggerID"
+                ORDER BY H."ReceivedAt" DESC, H."RawID" DESC
+                LIMIT 1
+            ) AS X ON TRUE
             """;
 
         var connection = db.Database.GetDbConnection();
@@ -210,10 +211,10 @@ public static class WadDashboardService
         {
             await using var paramCommand = connection.CreateCommand();
             paramCommand.CommandText = """
-                SELECT COUNT(DISTINCT V.SensorParameterID)
-                FROM dbo.vw_WadLoggerKalibrasi AS V
-                INNER JOIN dbo.MstLogger AS L ON L.LoggerID = V.LoggerID
-                WHERE L.Aktif = 1
+                SELECT COUNT(DISTINCT V."SensorParameterID")
+                FROM "vw_WadLoggerKalibrasi" AS V
+                INNER JOIN "MstLogger" AS L ON L."LoggerID" = V."LoggerID"
+                WHERE L."Aktif" = TRUE
                 """;
             paramCommand.CommandTimeout = 60;
             parameters = Convert.ToInt32(await paramCommand.ExecuteScalarAsync(ct) ?? 0);

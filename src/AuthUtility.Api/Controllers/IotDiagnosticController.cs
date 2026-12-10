@@ -77,21 +77,21 @@ public class IotDiagnosticController(
             await using var command = connection.CreateCommand();
             command.CommandTimeout = 30;
             command.CommandText = @"
-                SELECT 
-                    L.LoggerCode,
-                    P.ParameterCode,
-                    COUNT(*) AS JumlahRaw,
-                    MIN(H.TanggalSensor) AS Pertama,
-                    MAX(H.TanggalSensor) AS Terakhir
-                FROM dbo.TrnLoggerRawHdr H
-                INNER JOIN dbo.TrnLoggerRawDtl D ON D.RawID = H.RawID
-                INNER JOIN dbo.MstSensorParameter P ON P.SensorParameterID = D.SensorParameterID
-                INNER JOIN dbo.MstSensor S ON S.SensorID = P.SensorID
-                INNER JOIN dbo.MstLogger L ON L.LoggerID = S.LoggerID
-                WHERE H.TanggalSensor >= DATEADD(DAY, -7, GETDATE())
-                  AND UPPER(P.ParameterCode) IN ('TMAK_DISTANCE', 'TEMPERATURE', 'HUMIDITY', 'RAIN_TIP', 'SOIL_MOISTURE')
-                GROUP BY L.LoggerCode, P.ParameterCode
-                ORDER BY L.LoggerCode, P.ParameterCode;
+                SELECT
+                    L.""LoggerCode"",
+                    P.""ParameterCode"",
+                    COUNT(*) AS ""JumlahRaw"",
+                    MIN(H.""TanggalSensor"") AS ""Pertama"",
+                    MAX(H.""TanggalSensor"") AS ""Terakhir""
+                FROM ""TrnLoggerRawHdr"" H
+                INNER JOIN ""TrnLoggerRawDtl"" D ON D.""RawID"" = H.""RawID""
+                INNER JOIN ""MstSensorParameter"" P ON P.""SensorParameterID"" = D.""SensorParameterID""
+                INNER JOIN ""MstSensor"" S ON S.""SensorID"" = P.""SensorID""
+                INNER JOIN ""MstLogger"" L ON L.""LoggerID"" = S.""LoggerID""
+                WHERE H.""TanggalSensor"" >= now() - INTERVAL '7 days'
+                  AND UPPER(P.""ParameterCode"") IN ('TMAK_DISTANCE', 'TEMPERATURE', 'HUMIDITY', 'RAIN_TIP', 'SOIL_MOISTURE')
+                GROUP BY L.""LoggerCode"", P.""ParameterCode""
+                ORDER BY L.""LoggerCode"", P.""ParameterCode"";
             ";
 
             var stats = new List<object>();
@@ -144,22 +144,22 @@ public class IotDiagnosticController(
             command.CommandTimeout = 30;
             command.CommandText = @"
                 SELECT 
-                    L.LoggerID,
-                    L.LoggerCode,
-                    L.NamaLogger,
-                    S.SensorID,
-                    S.SensorCode,
-                    P.SensorParameterID,
-                    P.ParameterCode,
-                    P.NamaParameter,
-                    P.OutputUnit AS Satuan,
-                    P.Aktif AS ParameterAktif
-                FROM dbo.MstLogger L
-                LEFT JOIN dbo.MstSensor S ON S.LoggerID = L.LoggerID
-                LEFT JOIN dbo.MstSensorParameter P ON P.SensorID = S.SensorID
-                WHERE L.Aktif = 1
-                  AND (P.ParameterCode IS NULL OR UPPER(P.ParameterCode) IN ('TEMPERATURE', 'HUMIDITY'))
-                ORDER BY L.LoggerCode, P.ParameterCode;
+                    L.""LoggerID"",
+                    L.""LoggerCode"",
+                    L.""NamaLogger"",
+                    S.""SensorID"",
+                    S.""SensorCode"",
+                    P.""SensorParameterID"",
+                    P.""ParameterCode"",
+                    P.""NamaParameter"",
+                    P.""OutputUnit"" AS ""Satuan"",
+                    P.""Aktif"" AS ""ParameterAktif""
+                FROM ""MstLogger"" L
+                LEFT JOIN ""MstSensor"" S ON S.""LoggerID"" = L.""LoggerID""
+                LEFT JOIN ""MstSensorParameter"" P ON P.""SensorID"" = S.""SensorID""
+                WHERE L.""Aktif"" = TRUE
+                  AND (P.""ParameterCode"" IS NULL OR UPPER(P.""ParameterCode"") IN ('TEMPERATURE', 'HUMIDITY'))
+                ORDER BY L.""LoggerCode"", P.""ParameterCode"";
             ";
 
             var parameters = new List<object>();
@@ -220,28 +220,28 @@ public class IotDiagnosticController(
             command.CommandTimeout = 30;
             command.CommandText = @"
                 SELECT 
-                    L.LoggerCode,
-                    P.ParameterCode,
-                    K.KalibrasiID,
-                    K.Versi,
-                    K.BerlakuMulai,
-                    K.BerlakuSampai,
-                    K.Aktif AS KalibrasiAktif,
-                    KP.NamaParameter AS NilaiNama,
-                    KP.NilaiParameter
-                FROM dbo.MstLogger L
-                INNER JOIN dbo.MstSensor S ON S.LoggerID = L.LoggerID
-                INNER JOIN dbo.MstSensorParameter P ON P.SensorID = S.SensorID
-                LEFT JOIN dbo.MstKalibrasi K ON K.SensorParameterID = P.SensorParameterID
-                    AND K.Aktif = 1
-                    AND K.BerlakuMulai <= GETDATE()
-                    AND (K.BerlakuSampai IS NULL OR K.BerlakuSampai >= GETDATE())
-                LEFT JOIN dbo.MstKalibrasiParameter KP ON KP.KalibrasiID = K.KalibrasiID
-                WHERE L.Aktif = 1
-                  AND S.Aktif = 1
-                  AND P.Aktif = 1
-                  AND UPPER(P.ParameterCode) IN ('TEMPERATURE', 'HUMIDITY')
-                ORDER BY L.LoggerCode, P.ParameterCode, K.BerlakuMulai DESC;
+                    L.""LoggerCode"",
+                    P.""ParameterCode"",
+                    K.""KalibrasiID"",
+                    K.""Versi"",
+                    K.""BerlakuMulai"",
+                    K.""BerlakuSampai"",
+                    K.""Aktif"" AS ""KalibrasiAktif"",
+                    KP.""NamaParameter"" AS ""NilaiNama"",
+                    KP.""NilaiParameter""
+                FROM ""MstLogger"" L
+                INNER JOIN ""MstSensor"" S ON S.""LoggerID"" = L.""LoggerID""
+                INNER JOIN ""MstSensorParameter"" P ON P.""SensorID"" = S.""SensorID""
+                LEFT JOIN ""MstKalibrasi"" K ON K.""SensorParameterID"" = P.""SensorParameterID""
+                    AND K.""Aktif"" = TRUE
+                    AND K.""BerlakuMulai"" <= now()
+                    AND (K.""BerlakuSampai"" IS NULL OR K.""BerlakuSampai"" >= now())
+                LEFT JOIN ""MstKalibrasiParameter"" KP ON KP.""KalibrasiID"" = K.""KalibrasiID""
+                WHERE L.""Aktif"" = TRUE
+                  AND S.""Aktif"" = TRUE
+                  AND P.""Aktif"" = TRUE
+                  AND UPPER(P.""ParameterCode"") IN ('TEMPERATURE', 'HUMIDITY')
+                ORDER BY L.""LoggerCode"", P.""ParameterCode"", K.""BerlakuMulai"" DESC;
             ";
 
             var calibrations = new List<object>();

@@ -99,9 +99,10 @@ builder.Services.Configure<IotMqttOptions>(options =>
     options.Password = builder.Configuration["MQTT_PASSWORD"] ?? section["Password"] ?? "";
     options.TopicPrefix = builder.Configuration["MQTT_TOPIC_PREFIX"] ?? section["TopicPrefix"] ?? "rsup/wad";
 
-    // Device MQTT -> kode logger MyKTTATest (opsional). Contoh appsettings:
+    // Device MQTT -> kode logger (opsional). Contoh appsettings:
     //   "IoT": { "Mqtt": { "LegacyLoggerMap": { "AWLCR-MEGA2560-001": "AWLC-PKB-001" } } }
     // atau env IOT_LEGACY_LOGGER_MAP="AWLCR-MEGA2560-001=AWLC-PKB-001;...".
+    // Data sensor disimpan ke PostgreSQL (tabel TrnLoggerRawHdr/Dtl).
     foreach (var child in section.GetSection("LegacyLoggerMap").GetChildren())
     {
         if (!string.IsNullOrWhiteSpace(child.Key) && !string.IsNullOrWhiteSpace(child.Value))
@@ -120,6 +121,25 @@ builder.Services.Configure<IotMqttOptions>(options =>
             var loggerCode = pair[(separator + 1)..].Trim();
             if (deviceId.Length > 0 && loggerCode.Length > 0)
                 options.LegacyLoggerMap[deviceId] = loggerCode;
+        }
+    }
+
+    // Topik vendor (LPA, Sinaubumi AWQ/AWS) yang langsung disimpan ke
+    // TrnLoggerRawHdr/Dtl via LegacyLoggerDataStore.
+    foreach (var child in section.GetSection("VendorTopics").GetChildren())
+    {
+        if (!string.IsNullOrWhiteSpace(child.Value))
+            options.VendorTopics.Add(child.Value.Trim());
+    }
+
+    var vendorTopicsEnv = builder.Configuration["IOT_VENDOR_TOPICS"];
+    if (!string.IsNullOrWhiteSpace(vendorTopicsEnv))
+    {
+        foreach (var topic in vendorTopicsEnv.Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var trimmed = topic.Trim();
+            if (trimmed.Length > 0)
+                options.VendorTopics.Add(trimmed);
         }
     }
 });
@@ -147,7 +167,7 @@ builder.Services.Configure<IotDeviceStatusSweepOptions>(
 builder.Services.AddHostedService<IotDeviceStatusSweepService>();
 
 // Riwayat mqtt-telemetry hanya untuk inspeksi 24 jam terakhir. Baris yang lebih
-// lama dihapus dari PostgreSQL; pengiriman ke MyKTTATest tidak terpengaruh.
+// lama dihapus dari PostgreSQL.
 builder.Services.Configure<IotTelemetryRetentionOptions>(
     builder.Configuration.GetSection("IoT:TelemetryRetention"));
 builder.Services.AddHostedService<IotTelemetryRetentionService>();
@@ -171,11 +191,12 @@ builder.Services.AddScoped<AuthUtility.Api.Gis.PersilMasterSyncService>();
 builder.Services.AddHostedService<AuthUtility.Api.Gis.PersilMasterSyncHostedService>();
 builder.Services.AddSingleton<AuthUtility.Api.Gis.GisWebGisPublisher>();
 
-// Database MyKTTATest (SQL Server) - data sensor ECS Monitoring (akses WAD).
+// Database IoT/WAD sensor data (PostgreSQL) - data sensor ECS Monitoring (akses WAD).
 // Dibaca untuk monitoring; ditulis hanya oleh ingest logger legacy
 // (endpoint SaveData dan jembatan MQTT) ke tabel TrnLoggerRaw*.
+// Setelah migrasi, menggunakan database PostgreSQL yang sama dengan DefaultConnection.
 builder.Services.AddDbContext<MyKTTATestDbContext>(options =>
-    options.UseSqlServer(SqlServerConnectionString.Get(builder.Configuration, "MyKTTATestConnection")));
+    options.UseNpgsql(builder.Configuration.GetConnectionString("MyKTTATestConnection")));
 builder.Services.AddScoped<LegacyLoggerDataStore>();
 
 builder.Services.AddScoped<

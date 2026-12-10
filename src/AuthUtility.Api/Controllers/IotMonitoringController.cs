@@ -80,57 +80,56 @@ public class IotMonitoringController(
 
         var sql = $"""
             SELECT
-                L.LoggerID,
-                L.LoggerCode,
-                L.NamaLogger,
-                L.SourceType,
-                L.Lokasi,
-                L.Latitude,
-                L.Longitude,
-                L.IntervalMenit,
-                L.Aktif,
+                L."LoggerID",
+                L."LoggerCode",
+                L."NamaLogger",
+                L."SourceType",
+                L."Lokasi",
+                L."Latitude",
+                L."Longitude",
+                L."IntervalMenit",
+                L."Aktif",
 
-                H.RawID,
-                H.TanggalSensor,
-                H.ReceivedAt,
+                H."RawID",
+                H."TanggalSensor",
+                H."ReceivedAt",
 
-                DATEDIFF(
-                    SECOND, H.ReceivedAt, GETDATE()
-                ) AS AgeSeconds,
+                EXTRACT(EPOCH FROM (now() - H."ReceivedAt"))::INTEGER AS "AgeSeconds",
 
-                V.RawDtlID,
-                V.SensorParameterID,
-                V.ParameterCode,
+                V."RawDtlID",
+                V."SensorParameterID",
+                V."ParameterCode",
 
-                V.NilaiKalibrasi,
-                V.StatusData,
-                V.StatusKalibrasi
+                V."NilaiKalibrasi",
+                V."StatusData",
+                V."StatusKalibrasi"
 
-            FROM dbo.MstLogger AS L
+            FROM "MstLogger" AS L
 
-            OUTER APPLY
+            LEFT JOIN LATERAL
             (
-                SELECT TOP (1)
-                    RH.RawID,
-                    RH.TanggalSensor,
-                    RH.ReceivedAt
-                FROM dbo.TrnLoggerRawHdr AS RH
-                WHERE RH.LoggerID = L.LoggerID
+                SELECT
+                    RH."RawID",
+                    RH."TanggalSensor",
+                    RH."ReceivedAt"
+                FROM "TrnLoggerRawHdr" AS RH
+                WHERE RH."LoggerID" = L."LoggerID"
                 ORDER BY
                     {IotMonitoringSql.LatestPayloadOrderBy}
-            ) AS H
+                LIMIT 1
+            ) AS H ON TRUE
 
-            LEFT JOIN dbo.vw_WadLoggerKalibrasi AS V
-                ON V.RawID = H.RawID
+            LEFT JOIN "vw_WadLoggerKalibrasi" AS V
+                ON V."RawID" = H."RawID"
 
             WHERE
                 (@sourceType IS NULL
-                    OR L.SourceType = @sourceType)
+                    OR L."SourceType" = @sourceType)
 
             ORDER BY
-                L.SourceType,
-                L.LoggerCode,
-                V.RawDtlID;
+                L."SourceType",
+                L."LoggerCode",
+                V."RawDtlID";
             """;
 
         try

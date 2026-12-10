@@ -20,11 +20,15 @@ public sealed class IotMqttOptions
     public string Password { get; set; } = "";
     public string TopicPrefix { get; set; } = "rsup/wad";
 
-    // Pemetaan device MQTT -> kode logger MyKTTATest. Bila diisi, telemetri
+    // Pemetaan device MQTT -> kode logger. Bila diisi, telemetri
     // mentah (TMAK_DISTANCE, RAIN_TIP, ...) ikut disimpan ke TrnLoggerRawHdr
-    // sehingga kalibrasi bulanan vw_WadLoggerKalibrasi berlaku.
+    // di PostgreSQL sehingga kalibrasi bulanan vw_WadLoggerKalibrasi berlaku.
     public Dictionary<string, string> LegacyLoggerMap { get; set; } =
         new(StringComparer.OrdinalIgnoreCase);
+
+    // Topik vendor (LPA, Sinaubumi, dll) yang payload-nya langsung diteruskan
+    // ke LegacyLoggerDataStore. Format topik: PKB/{VENDOR}/{LOCATION}/Data/Main
+    public List<string> VendorTopics { get; set; } = new();
 
     public bool Enabled => !string.IsNullOrWhiteSpace(BrokerUrl);
 }
@@ -128,17 +132,29 @@ public sealed class MqttBridgeService(
                 var clientOptions = BuildClientOptions();
                 await _client.ConnectAsync(clientOptions, stoppingToken);
 
-                var subscribe = new MqttClientSubscribeOptionsBuilder()
+                var subscribeBuilder = new MqttClientSubscribeOptionsBuilder()
                     .WithTopicFilter(f => f.WithTopic($"{Prefix}/devices/+/status").WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce))
                     .WithTopicFilter(f => f.WithTopic($"{Prefix}/devices/+/telemetry").WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce))
-                    .WithTopicFilter(f => f.WithTopic($"{Prefix}/devices/+/ota/status").WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce))
-                    .Build();
+                    .WithTopicFilter(f => f.WithTopic($"{Prefix}/devices/+/ota/status").WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce));
 
+                foreach (var vendorTopic in _options.VendorTopics
+                    .Where(t => !string.IsNullOrWhiteSpace(t)))
+                {
+                    subscribeBuilder = subscribeBuilder.WithTopicFilter(
+                        f => f.WithTopic(vendorTopic).WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce));
+                }
+
+                var subscribe = subscribeBuilder.Build();
                 await _client.SubscribeAsync(subscribe, stoppingToken);
+
+                var vendorInfo = _options.VendorTopics.Count > 0
+                    ? $" dan {_options.VendorTopics.Count} topik vendor"
+                    : "";
                 logger.LogInformation(
-                    "MQTT bridge terhubung ke {Broker} dan berlangganan {Prefix}/devices/+/status|telemetry|ota/status.",
+                    "MQTT bridge terhubung ke {Broker} dan berlangganan {Prefix}/devices/+/status|telemetry|ota/status{VendorInfo}.",
                     _options.BrokerUrl,
-                    Prefix);
+                    Prefix,
+                    vendorInfo);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -224,8 +240,33 @@ public sealed class MqttBridgeService(
     {
         var topic = context.ApplicationMessage.Topic;
         var payload = context.ApplicationMessage.ConvertPayloadToString();
+
+        if (string.IsNullOrWhiteSpace(payload))
+            return Task.CompletedTask;
+
+        if (IsVendorTopic(topic))
+        {
+            _ = Task.Run(async () =>
+            {
+                await _dbGate.WaitAsync();
+                try
+                {
+                    await HandleVendorMessageAsync(topic, payload);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError(ex, "Gagal memproses pesan vendor MQTT {Topic}.", topic);
+                }
+                finally
+                {
+                    _dbGate.Release();
+                }
+            });
+            return Task.CompletedTask;
+        }
+
         var deviceId = ExtractDeviceId(topic);
-        if (deviceId is null || string.IsNullOrWhiteSpace(payload))
+        if (deviceId is null)
             return Task.CompletedTask;
 
         _ = Task.Run(async () =>
@@ -251,6 +292,128 @@ public sealed class MqttBridgeService(
         });
 
         return Task.CompletedTask;
+    }
+
+    private bool IsVendorTopic(string topic)
+    {
+        foreach (var pattern in _options.VendorTopics)
+        {
+            if (string.IsNullOrWhiteSpace(pattern)) continue;
+            if (MqttTopicFilterMatches(pattern, topic))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool MqttTopicFilterMatches(string pattern, string topic)
+    {
+        var patternParts = pattern.Split('/');
+        var topicParts = topic.Split('/');
+
+        for (var i = 0; i < patternParts.Length; i++)
+        {
+            if (patternParts[i] == "+")
+            {
+                if (i >= topicParts.Length) return false;
+                continue;
+            }
+            if (patternParts[i] == "#")
+                return true;
+            if (i >= topicParts.Length ||
+                !string.Equals(patternParts[i], topicParts[i], StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+
+        return patternParts.Length == topicParts.Length;
+    }
+
+    private async Task HandleVendorMessageAsync(string topic, string payload)
+    {
+        using var json = ParseJson(payload);
+        if (json is null)
+        {
+            logger.LogWarning("Payload vendor {Topic} bukan JSON valid.", topic);
+            return;
+        }
+
+        var root = json.RootElement;
+        var loggerCode = (root.TryGetProperty("logger", out var loggerObj) &&
+                          loggerObj.ValueKind == JsonValueKind.Object)
+            ? ReadString(loggerObj, "code")
+            : ReadString(root, "logger_code", "loggerCode");
+
+        if (string.IsNullOrWhiteSpace(loggerCode))
+        {
+            logger.LogWarning("Payload vendor {Topic} tanpa logger.code.", topic);
+            return;
+        }
+
+        var tsRaw = ReadString(root, "ts", "timestamp");
+        if (string.IsNullOrWhiteSpace(tsRaw) ||
+            !LegacyLoggerDataStore.TryParseSensorTime(tsRaw, out var sensorTime))
+        {
+            logger.LogWarning("Payload vendor {Topic} untuk logger {LoggerCode} tanpa timestamp valid.", topic, loggerCode);
+            return;
+        }
+
+        var data = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        if (root.TryGetProperty("data", out var dataElement) &&
+            dataElement.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var prop in dataElement.EnumerateObject())
+            {
+                if (prop.Value.ValueKind == JsonValueKind.Number)
+                    data[prop.Name] = prop.Value;
+            }
+        }
+
+        if (data.Count == 0)
+        {
+            logger.LogWarning("Payload vendor {Topic} untuk logger {LoggerCode} tanpa data sensor.", topic, loggerCode);
+            return;
+        }
+
+        var status = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        if (root.TryGetProperty("status", out var statusElement) &&
+            statusElement.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var prop in statusElement.EnumerateObject())
+                status[prop.Name] = prop.Value;
+        }
+        foreach (var code in data.Keys)
+        {
+            if (!status.ContainsKey(code))
+                status[code] = JsonSerializer.SerializeToElement("OK");
+        }
+
+        var ket = ReadString(root, "ket", "keterangan") ?? $"Vendor {topic}";
+
+        var request = new LegacySaveRequest
+        {
+            Logger = new LegacySaveLoggerRef { Code = loggerCode.Trim() },
+            Ts = tsRaw,
+            Data = data,
+            Status = status,
+            Device = new LegacySaveDeviceInfo(),
+            Ket = ket
+        };
+
+        using var scope = scopeFactory.CreateScope();
+        var store = scope.ServiceProvider.GetRequiredService<LegacyLoggerDataStore>();
+        var outcome = await store.SaveAsync(request, sensorTime, payload, CancellationToken.None);
+
+        if (outcome is null)
+        {
+            logger.LogWarning(
+                "Logger vendor {LoggerCode} dari topik {Topic} tidak ditemukan atau tidak aktif.",
+                loggerCode, topic);
+        }
+        else
+        {
+            logger.LogDebug(
+                "Data vendor {LoggerCode} dari {Topic} disimpan: {Action} RawID {RawId}, {JumlahRaw} raw, {JumlahHasil} hasil.",
+                loggerCode, topic, outcome.Action, outcome.RawId, outcome.JumlahRaw, outcome.JumlahHasil);
+        }
     }
 
     private string? ExtractDeviceId(string topic)
@@ -358,7 +521,7 @@ public sealed class MqttBridgeService(
     }
 
     /// <summary>
-    /// Meneruskan telemetri mentah ke tabel raw logger (MyKTTATest) bila device
+    /// Meneruskan telemetri mentah ke tabel raw logger (PostgreSQL) bila device
     /// dipetakan ke kode logger. Firmware mengirim nilai mentah (jarak cm, pulsa
     /// tipping bucket); konversi memakai kalibrasi bulanan di DB.
     /// </summary>

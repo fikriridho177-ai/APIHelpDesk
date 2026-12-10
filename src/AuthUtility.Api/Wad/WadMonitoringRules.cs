@@ -44,8 +44,8 @@ public static class WadMonitoringRules
                 "KoordinatY",
                 "Ket",
                 null,
-                "LEFT JOIN dbo.tblMstTmak AS M ON M.KodeBlok = v.KodeBlok",
-                "M.KodeWilayah"),
+                "LEFT JOIN \"tblMstTmak\" AS M ON M.\"KodeBlok\" = v.\"KodeBlok\"",
+                "M.\"KodeWilayah\""),
             ["tmat"] = new(
                 "tmat",
                 "vw_ECSMonTmat",
@@ -88,58 +88,58 @@ public static class WadMonitoringRules
             ?? (source.RegionColumn is null ? null : $"v.{source.RegionColumn}");
 
         var where = new List<string> { "1 = 1" };
-        if (hasStartDate) where.Add("v.Tanggal >= @startDate");
-        if (hasEndDate) where.Add("v.Tanggal < DATEADD(DAY, 1, @endDate)");
+        if (hasStartDate) where.Add("v.\"Tanggal\" >= @startDate");
+        if (hasEndDate) where.Add("v.\"Tanggal\" < @endDate::date + INTERVAL '1 day'");
         if (hasWilayah) where.Add($"{regionRef} = @wilayah");
-        if (hasPos) where.Add($"v.{source.PositionColumn} = @pos");
+        if (hasPos) where.Add($"v.\"{source.PositionColumn}\" = @pos");
 
         var secondaryValue = source.SecondaryValueColumn is null
-            ? "CAST(NULL AS decimal(18, 6))"
-            : $"v.{source.SecondaryValueColumn}";
+            ? "CAST(NULL AS numeric(18, 6))"
+            : $"v.\"{source.SecondaryValueColumn}\"";
         var keterangan = source.KeteranganColumn is null
-            ? "CAST(NULL AS nvarchar(500))"
-            : $"v.{source.KeteranganColumn}";
+            ? "CAST(NULL AS text)"
+            : $"v.\"{source.KeteranganColumn}\"";
         var userId = source.UserIdColumn is null
-            ? "CAST(NULL AS nvarchar(255))"
-            : $"v.{source.UserIdColumn}";
+            ? "CAST(NULL AS text)"
+            : $"v.\"{source.UserIdColumn}\"";
         var coordinateX = source.CoordinateXColumn is null
-            ? "CAST(NULL AS decimal(18, 6))"
-            : $"v.{source.CoordinateXColumn}";
+            ? "CAST(NULL AS numeric(18, 6))"
+            : $"v.\"{source.CoordinateXColumn}\"";
         var coordinateY = source.CoordinateYColumn is null
-            ? "CAST(NULL AS decimal(18, 6))"
-            : $"v.{source.CoordinateYColumn}";
+            ? "CAST(NULL AS numeric(18, 6))"
+            : $"v.\"{source.CoordinateYColumn}\"";
 
         var projection = $"""
                 '{source.Parameter}' AS parameter,
-                v.Tanggal AS tanggal,
-                v.{source.PositionColumn} AS pos,
-                {(regionRef is null ? "CAST(NULL AS nvarchar(255))" : regionRef)} AS wilayah,
-                v.{source.ValueColumn} AS nilai,
+                v."Tanggal" AS tanggal,
+                v."{source.PositionColumn}" AS pos,
+                {(regionRef is null ? "CAST(NULL AS text)" : regionRef)} AS wilayah,
+                v."{source.ValueColumn}" AS nilai,
                 {secondaryValue} AS nilaiSekunder,
                 {coordinateX} AS koordinatX,
                 {coordinateY} AS koordinatY,
                 {keterangan} AS keterangan,
                 {userId} AS userId,
-                CAST(NULL AS bit) AS isOnline
+                CAST(NULL AS boolean) AS isOnline
             """;
 
         var partitionBy = source.RegionColumn is null
-            ? $"v.{source.PositionColumn}"
-            : $"{regionRef}, v.{source.PositionColumn}";
+            ? $"v.\"{source.PositionColumn}\""
+            : $"{regionRef}, v.\"{source.PositionColumn}\"";
 
         var tieBreakers = new List<string>
         {
-            $"v.{source.ValueColumn} DESC",
+            $"v.\"{source.ValueColumn}\" DESC",
         };
 
         if (source.SecondaryValueColumn is not null)
-            tieBreakers.Add($"v.{source.SecondaryValueColumn} DESC");
+            tieBreakers.Add($"v.\"{source.SecondaryValueColumn}\" DESC");
         if (source.UserIdColumn is not null)
-            tieBreakers.Add($"v.{source.UserIdColumn} DESC");
+            tieBreakers.Add($"v.\"{source.UserIdColumn}\" DESC");
         if (source.CoordinateXColumn is not null)
-            tieBreakers.Add($"v.{source.CoordinateXColumn} DESC");
+            tieBreakers.Add($"v.\"{source.CoordinateXColumn}\" DESC");
         if (source.CoordinateYColumn is not null)
-            tieBreakers.Add($"v.{source.CoordinateYColumn} DESC");
+            tieBreakers.Add($"v.\"{source.CoordinateYColumn}\" DESC");
 
         if (isLatestOnly)
         {
@@ -152,10 +152,10 @@ public static class WadMonitoringRules
                         (
                             PARTITION BY {partitionBy}
                             ORDER BY
-                                v.Tanggal DESC,
+                                v."Tanggal" DESC,
                                 {string.Join(",\n                                ", tieBreakers)}
                         ) AS RowNumber
-                    FROM dbo.{source.ViewName} AS v
+                    FROM "{source.ViewName}" AS v
                     {source.RegionJoin ?? ""}
                     WHERE {string.Join(" AND ", where)}
                 )
@@ -180,10 +180,10 @@ public static class WadMonitoringRules
         return $"""
             SELECT
                 {projection}
-            FROM dbo.{source.ViewName} AS v
+            FROM "{source.ViewName}" AS v
             {source.RegionJoin ?? ""}
             WHERE {string.Join(" AND ", where)}
-            ORDER BY v.Tanggal, v.{source.PositionColumn};
+            ORDER BY v."Tanggal", v."{source.PositionColumn}";
             """;
     }
 

@@ -77,12 +77,12 @@ public class IotDeviceController(
 
         const string sql = """
             SELECT
-                LoggerID, LoggerCode, NamaLogger,
-                SourceType, Lokasi, Latitude, Longitude,
-                Controller, Communication, IntervalMenit, Aktif
-            FROM dbo.MstLogger
-            WHERE (@sourceType IS NULL OR SourceType = @sourceType)
-            ORDER BY SourceType, NamaLogger;
+                "LoggerID", "LoggerCode", "NamaLogger",
+                "SourceType", "Lokasi", "Latitude", "Longitude",
+                "Controller", "Communication", "IntervalMenit", "Aktif"
+            FROM "MstLogger"
+            WHERE (@sourceType IS NULL OR "SourceType" = @sourceType)
+            ORDER BY "SourceType", "NamaLogger";
             """;
 
         try
@@ -338,21 +338,21 @@ public class IotDeviceController(
 
         const string sql = """
             SELECT
-                V.SensorParameterID,
-                V.SensorCode,
-                V.ParameterCode,
-                V.NamaParameter,
-                V.Satuan,
-                C.CategoryCode,
-                C.CategoryName,
-                C.DisplayOrder
-            FROM dbo.vw_WadLoggerKalibrasi AS V
-            LEFT JOIN dbo.MstSensorParameter AS SP
-                ON SP.SensorParameterID = V.SensorParameterID
-            LEFT JOIN dbo.MstParameterCategory AS C
-                ON C.ParameterCategoryID = SP.ParameterCategoryID
-            WHERE V.LoggerID = @loggerId
-            ORDER BY V.SensorCode, V.ParameterCode, V.SensorParameterID;
+                V."SensorParameterID",
+                V."SensorCode",
+                V."ParameterCode",
+                V."NamaParameter",
+                V."Satuan",
+                C."CategoryCode",
+                C."CategoryName",
+                C."DisplayOrder"
+            FROM "vw_WadLoggerKalibrasi" AS V
+            LEFT JOIN "MstSensorParameter" AS SP
+                ON SP."SensorParameterID" = V."SensorParameterID"
+            LEFT JOIN "MstParameterCategory" AS C
+                ON C."ParameterCategoryID" = SP."ParameterCategoryID"
+            WHERE V."LoggerID" = @loggerId
+            ORDER BY V."SensorCode", V."ParameterCode", V."SensorParameterID";
             """;
 
         try
@@ -438,51 +438,52 @@ public class IotDeviceController(
         const string sql = """
             WITH Headers AS
             (
-                SELECT TOP (@take)
-                    H.RawID,
-                    H.LoggerID,
-                    H.TanggalSensor,
-                    H.ReceivedAt,
-                    L.LoggerCode,
-                    L.SourceType
-                FROM dbo.TrnLoggerRawHdr AS H
-                INNER JOIN dbo.MstLogger AS L
-                    ON H.LoggerID = L.LoggerID
-                WHERE H.LoggerID = @loggerId
-                ORDER BY H.TanggalSensor DESC, H.RawID DESC
+                SELECT
+                    H."RawID",
+                    H."LoggerID",
+                    H."TanggalSensor",
+                    H."ReceivedAt",
+                    L."LoggerCode",
+                    L."SourceType"
+                FROM "TrnLoggerRawHdr" AS H
+                INNER JOIN "MstLogger" AS L
+                    ON H."LoggerID" = L."LoggerID"
+                WHERE H."LoggerID" = @loggerId
+                ORDER BY H."TanggalSensor" DESC, H."RawID" DESC
+                LIMIT @take
             )
             SELECT
-                H.RawID,
-                H.LoggerID,
-                H.LoggerCode,
-                H.SourceType,
-                H.TanggalSensor,
-                H.ReceivedAt,
+                H."RawID",
+                H."LoggerID",
+                H."LoggerCode",
+                H."SourceType",
+                H."TanggalSensor",
+                H."ReceivedAt",
 
-                D.RawDtlID,
-                D.SensorParameterID,
-                P.ParameterCode,
-                P.NamaParameter,
+                D."RawDtlID",
+                D."SensorParameterID",
+                P."ParameterCode",
+                P."NamaParameter",
 
-                D.RawValue,
-                D.RawText,
-                D.StatusData,
+                D."RawValue",
+                D."RawText",
+                D."StatusData",
 
-                V.NilaiKalibrasi,
-                V.Satuan,
-                V.StatusKalibrasi
+                V."NilaiKalibrasi",
+                V."Satuan",
+                V."StatusKalibrasi"
             FROM Headers AS H
-            LEFT JOIN dbo.TrnLoggerRawDtl AS D
-                ON H.RawID = D.RawID
-            LEFT JOIN dbo.MstSensorParameter AS P
-                ON D.SensorParameterID = P.SensorParameterID
-            LEFT JOIN dbo.vw_WadLoggerKalibrasi AS V
-                ON V.RawDtlID = D.RawDtlID
+            LEFT JOIN "TrnLoggerRawDtl" AS D
+                ON H."RawID" = D."RawID"
+            LEFT JOIN "MstSensorParameter" AS P
+                ON D."SensorParameterID" = P."SensorParameterID"
+            LEFT JOIN "vw_WadLoggerKalibrasi" AS V
+                ON V."RawDtlID" = D."RawDtlID"
 
             ORDER BY
-                H.TanggalSensor DESC,
-                H.RawID DESC,
-                D.RawDtlID;
+                H."TanggalSensor" DESC,
+                H."RawID" DESC,
+                D."RawDtlID";
             """;
 
         try
@@ -556,38 +557,38 @@ public class IotDeviceController(
 
         const string sql = """
             SELECT
-                H.RawID,
-                H.LoggerID,
-                L.LoggerCode,
-                L.SourceType,
-                H.TanggalSensor,
-                H.ReceivedAt,
+                H."RawID",
+                H."LoggerID",
+                L."LoggerCode",
+                L."SourceType",
+                H."TanggalSensor",
+                H."ReceivedAt",
 
-                D.RawDtlID,
-                D.SensorParameterID,
-                P.ParameterCode,
-                P.NamaParameter,
+                D."RawDtlID",
+                D."SensorParameterID",
+                P."ParameterCode",
+                P."NamaParameter",
 
-                D.RawValue,
-                D.RawText,
-                D.StatusData,
+                D."RawValue",
+                D."RawText",
+                D."StatusData",
 
-                V.NilaiKalibrasi,
-                V.Satuan,
-                V.StatusKalibrasi
-            FROM dbo.TrnLoggerRawHdr AS H
-            INNER JOIN dbo.MstLogger AS L
-                ON H.LoggerID = L.LoggerID
-            LEFT JOIN dbo.TrnLoggerRawDtl AS D
-                ON H.RawID = D.RawID
-            LEFT JOIN dbo.MstSensorParameter AS P
-                ON D.SensorParameterID = P.SensorParameterID
-            LEFT JOIN dbo.vw_WadLoggerKalibrasi AS V
-                ON V.RawDtlID = D.RawDtlID
-            WHERE H.LoggerID = @loggerId
-              AND H.TanggalSensor >= @from
-              AND H.TanggalSensor < @to
-            ORDER BY H.TanggalSensor, H.RawID, D.RawDtlID;
+                V."NilaiKalibrasi",
+                V."Satuan",
+                V."StatusKalibrasi"
+            FROM "TrnLoggerRawHdr" AS H
+            INNER JOIN "MstLogger" AS L
+                ON H."LoggerID" = L."LoggerID"
+            LEFT JOIN "TrnLoggerRawDtl" AS D
+                ON H."RawID" = D."RawID"
+            LEFT JOIN "MstSensorParameter" AS P
+                ON D."SensorParameterID" = P."SensorParameterID"
+            LEFT JOIN "vw_WadLoggerKalibrasi" AS V
+                ON V."RawDtlID" = D."RawDtlID"
+            WHERE H."LoggerID" = @loggerId
+              AND H."TanggalSensor" >= @from
+              AND H."TanggalSensor" < @to
+            ORDER BY H."TanggalSensor", H."RawID", D."RawDtlID";
             """;
 
         try

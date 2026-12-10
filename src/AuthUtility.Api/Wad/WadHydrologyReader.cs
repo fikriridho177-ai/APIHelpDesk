@@ -21,17 +21,17 @@ public static class WadHydrologyReader
         CancellationToken ct)
     {
         const string sql = """
-            SELECT Pos, Nilai, Tanggal, Keterangan
+            SELECT "Pos", "Nilai", "Tanggal", "Keterangan"
             FROM (
                 SELECT
-                    RTRIM(KodeBlok) AS Pos,
-                    Nilai,
-                    Tanggal,
-                    ket AS Keterangan,
-                    ROW_NUMBER() OVER (PARTITION BY RTRIM(KodeBlok) ORDER BY Tanggal DESC, Nilai DESC) AS RowNumber
-                FROM vw_ECSMonTmak
+                    TRIM("KodeBlok") AS "Pos",
+                    "Nilai",
+                    "Tanggal",
+                    "ket" AS "Keterangan",
+                    ROW_NUMBER() OVER (PARTITION BY TRIM("KodeBlok") ORDER BY "Tanggal" DESC, "Nilai" DESC) AS "RowNumber"
+                FROM "vw_ECSMonTmak"
             ) AS Latest
-            WHERE RowNumber = 1
+            WHERE "RowNumber" = 1
             """;
 
         var result = new Dictionary<string, TmakPoint>(StringComparer.OrdinalIgnoreCase);
@@ -53,17 +53,17 @@ public static class WadHydrologyReader
         CancellationToken ct)
     {
         const string sql = """
-            SELECT Pos, Wilayah, Nilai, Tanggal
+            SELECT "Pos", "Wilayah", "Nilai", "Tanggal"
             FROM (
                 SELECT
-                    RTRIM(KodePersil) AS Pos,
-                    RTRIM(KodeWilayah) AS Wilayah,
-                    Nilai,
-                    Tanggal,
-                    ROW_NUMBER() OVER (PARTITION BY RTRIM(KodePersil) ORDER BY Tanggal DESC, Nilai DESC) AS RowNumber
-                FROM vw_ECSMonTmat
+                    TRIM("KodePersil") AS "Pos",
+                    TRIM("KodeWilayah") AS "Wilayah",
+                    "Nilai",
+                    "Tanggal",
+                    ROW_NUMBER() OVER (PARTITION BY TRIM("KodePersil") ORDER BY "Tanggal" DESC, "Nilai" DESC) AS "RowNumber"
+                FROM "vw_ECSMonTmat"
             ) AS Latest
-            WHERE RowNumber = 1
+            WHERE "RowNumber" = 1
             """;
 
         var result = new Dictionary<string, TmatPoint>(StringComparer.OrdinalIgnoreCase);
@@ -80,7 +80,7 @@ public static class WadHydrologyReader
         MyKTTATestDbContext db,
         CancellationToken ct)
     {
-        const string sql = "SELECT DISTINCT RTRIM(KodePersil) AS Pos FROM vw_ECSMonCurahHujan ORDER BY Pos";
+        const string sql = "SELECT DISTINCT TRIM(\"KodePersil\") AS \"Pos\" FROM \"vw_ECSMonCurahHujan\" ORDER BY \"Pos\"";
         var result = new List<string>();
         foreach (var row in await ReadRowsAsync(db, sql, ct: ct))
         {
@@ -94,7 +94,7 @@ public static class WadHydrologyReader
         MyKTTATestDbContext db,
         CancellationToken ct)
     {
-        const string sql = "SELECT DISTINCT RTRIM(KodeBlok) AS Pos FROM vw_ECSMonTmak ORDER BY Pos";
+        const string sql = "SELECT DISTINCT TRIM(\"KodeBlok\") AS \"Pos\" FROM \"vw_ECSMonTmak\" ORDER BY \"Pos\"";
         var result = new List<string>();
         foreach (var row in await ReadRowsAsync(db, sql, ct: ct))
         {
@@ -109,9 +109,9 @@ public static class WadHydrologyReader
         CancellationToken ct)
     {
         const string sql = """
-            SELECT DISTINCT RTRIM(KodePersil) AS Pos, RTRIM(KodeWilayah) AS Wilayah
-            FROM vw_ECSMonTmat
-            ORDER BY Pos
+            SELECT DISTINCT TRIM("KodePersil") AS "Pos", TRIM("KodeWilayah") AS "Wilayah"
+            FROM "vw_ECSMonTmat"
+            ORDER BY "Pos"
             """;
         var result = new List<TmatPoint>();
         foreach (var row in await ReadRowsAsync(db, sql, ct: ct))
@@ -129,10 +129,10 @@ public static class WadHydrologyReader
         CancellationToken ct)
     {
         const string sql = """
-            SELECT RTRIM(KodePersil) AS Pos, Tanggal, Pagi, Sore
-            FROM vw_ECSMonCurahHujan
-            WHERE Tanggal >= @start AND Tanggal < @end
-            ORDER BY Tanggal
+            SELECT TRIM("KodePersil") AS "Pos", "Tanggal", "Pagi", "Sore"
+            FROM "vw_ECSMonCurahHujan"
+            WHERE "Tanggal" >= @start AND "Tanggal" < @end
+            ORDER BY "Tanggal"
             """;
 
         var result = new List<RainPoint>();
@@ -154,10 +154,10 @@ public static class WadHydrologyReader
         CancellationToken ct)
     {
         const string sql = """
-            SELECT RTRIM(KodeBlok) AS Pos, Tanggal, Nilai
-            FROM vw_ECSMonTmak
-            WHERE Tanggal >= @start AND Tanggal < @end
-            ORDER BY Tanggal
+            SELECT TRIM("KodeBlok") AS "Pos", "Tanggal", "Nilai"
+            FROM "vw_ECSMonTmak"
+            WHERE "Tanggal" >= @start AND "Tanggal" < @end
+            ORDER BY "Tanggal"
             """;
 
         var result = new List<TmakReading>();
@@ -179,10 +179,10 @@ public static class WadHydrologyReader
         CancellationToken ct)
     {
         const string sql = """
-            SELECT RTRIM(KodePersil) AS Pos, RTRIM(KodeWilayah) AS Wilayah, Tanggal, Nilai
-            FROM vw_ECSMonTmat
-            WHERE Tanggal >= @start AND Tanggal < @end
-            ORDER BY Tanggal
+            SELECT TRIM("KodePersil") AS "Pos", TRIM("KodeWilayah") AS "Wilayah", "Tanggal", "Nilai"
+            FROM "vw_ECSMonTmat"
+            WHERE "Tanggal" >= @start AND "Tanggal" < @end
+            ORDER BY "Tanggal"
             """;
 
         var result = new List<TmatReading>();
@@ -203,10 +203,10 @@ public static class WadHydrologyReader
         CancellationToken ct)
     {
         const string sql = """
-            SELECT RTRIM(KodePersil) AS Pos, Tanggal, Pagi, Sore
-            FROM vw_ECSMonCurahHujan
-            WHERE (@startDate IS NULL OR Tanggal >= @startDate)
-            ORDER BY Tanggal
+            SELECT TRIM("KodePersil") AS "Pos", "Tanggal", "Pagi", "Sore"
+            FROM "vw_ECSMonCurahHujan"
+            WHERE (@startDate IS NULL OR "Tanggal" >= @startDate)
+            ORDER BY "Tanggal"
             """;
 
         var result = new List<RainPoint>();

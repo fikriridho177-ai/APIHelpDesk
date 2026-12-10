@@ -42,19 +42,19 @@ public class WadCalibrationController(
 
         const string sql = """
             SELECT
-                L.LoggerID, L.LoggerCode, L.NamaLogger, L.Lokasi,
-                L.SourceType, L.IntervalMenit, L.Aktif,
+                L."LoggerID", L."LoggerCode", L."NamaLogger", L."Lokasi",
+                L."SourceType", L."IntervalMenit", L."Aktif",
                 (SELECT COUNT(*)
-                 FROM dbo.MstSensor S
-                 INNER JOIN dbo.MstSensorParameter P ON P.SensorID = S.SensorID
-                 WHERE S.LoggerID = L.LoggerID AND S.Aktif = 1 AND P.Aktif = 1) AS ParameterCount,
+                 FROM "MstSensor" S
+                 INNER JOIN "MstSensorParameter" P ON P."SensorID" = S."SensorID"
+                 WHERE S."LoggerID" = L."LoggerID" AND S."Aktif" = TRUE AND P."Aktif" = TRUE) AS "ParameterCount",
                 (SELECT COUNT(*)
-                 FROM dbo.MstKalibrasi K
-                 INNER JOIN dbo.MstSensorParameter P2 ON P2.SensorParameterID = K.SensorParameterID
-                 INNER JOIN dbo.MstSensor S2 ON S2.SensorID = P2.SensorID
-                 WHERE S2.LoggerID = L.LoggerID) AS KalibrasiCount
-            FROM dbo.MstLogger L
-            ORDER BY L.Aktif DESC, L.NamaLogger;
+                 FROM "MstKalibrasi" K
+                 INNER JOIN "MstSensorParameter" P2 ON P2."SensorParameterID" = K."SensorParameterID"
+                 INNER JOIN "MstSensor" S2 ON S2."SensorID" = P2."SensorID"
+                 WHERE S2."LoggerID" = L."LoggerID") AS "KalibrasiCount"
+            FROM "MstLogger" L
+            ORDER BY L."Aktif" DESC, L."NamaLogger";
             """;
 
         try
@@ -100,25 +100,25 @@ public class WadCalibrationController(
         if (!await HasPermission(MenuPermission.Read)) return Forbid();
 
         const string loggerSql = """
-            SELECT LoggerID, LoggerCode, NamaLogger, Lokasi, SourceType, IntervalMenit, Aktif
-            FROM dbo.MstLogger
-            WHERE LoggerID = @loggerId;
+            SELECT "LoggerID", "LoggerCode", "NamaLogger", "Lokasi", "SourceType", "IntervalMenit", "Aktif"
+            FROM "MstLogger"
+            WHERE "LoggerID" = @loggerId;
             """;
 
         const string periodSql = """
             SELECT
-                S.SensorID, S.SensorCode, S.NamaSensor,
-                P.SensorParameterID, P.ParameterCode, P.NamaParameter, P.JenisParameter,
-                P.RawUnit, P.OutputUnit, P.Aktif AS ParameterAktif,
-                K.KalibrasiID, K.Versi, K.TipeKalibrasi, K.BerlakuMulai, K.BerlakuSampai,
-                K.Aktif AS KalibrasiAktif, K.Keterangan, K.CreatedBy, K.CreatedDate,
-                KP.NamaParameter AS NamaNilai, KP.NilaiParameter, KP.Satuan
-            FROM dbo.MstSensor S
-            INNER JOIN dbo.MstSensorParameter P ON P.SensorID = S.SensorID
-            LEFT JOIN dbo.MstKalibrasi K ON K.SensorParameterID = P.SensorParameterID
-            LEFT JOIN dbo.MstKalibrasiParameter KP ON KP.KalibrasiID = K.KalibrasiID
-            WHERE S.LoggerID = @loggerId
-            ORDER BY S.SensorID, P.SensorParameterID, K.BerlakuMulai DESC, K.Versi DESC, K.KalibrasiID, KP.NamaParameter;
+                S."SensorID", S."SensorCode", S."NamaSensor",
+                P."SensorParameterID", P."ParameterCode", P."NamaParameter", P."JenisParameter",
+                P."RawUnit", P."OutputUnit", P."Aktif" AS "ParameterAktif",
+                K."KalibrasiID", K."Versi", K."TipeKalibrasi", K."BerlakuMulai", K."BerlakuSampai",
+                K."Aktif" AS "KalibrasiAktif", K."Keterangan", K."CreatedBy", K."CreatedDate",
+                KP."NamaParameter" AS "NamaNilai", KP."NilaiParameter", KP."Satuan"
+            FROM "MstSensor" S
+            INNER JOIN "MstSensorParameter" P ON P."SensorID" = S."SensorID"
+            LEFT JOIN "MstKalibrasi" K ON K."SensorParameterID" = P."SensorParameterID"
+            LEFT JOIN "MstKalibrasiParameter" KP ON KP."KalibrasiID" = K."KalibrasiID"
+            WHERE S."LoggerID" = @loggerId
+            ORDER BY S."SensorID", P."SensorParameterID", K."BerlakuMulai" DESC, K."Versi" DESC, K."KalibrasiID", KP."NamaParameter";
             """;
 
         try
@@ -267,69 +267,71 @@ public class WadCalibrationController(
         var createdBy = CurrentUserName();
 
         const string sql = """
-            SET NOCOUNT ON;
-
-            DECLARE @start datetime2 = @bulan;
-            DECLARE @end datetime2 = @bulanSelesai;
-            DECLARE @created TABLE (KalibrasiID bigint, SensorParameterID int);
-
-            INSERT INTO dbo.MstKalibrasi
-                (SensorParameterID, Versi, TipeKalibrasi, BerlakuMulai, BerlakuSampai, Aktif, Keterangan, CreatedBy, CreatedDate)
-            OUTPUT INSERTED.KalibrasiID, INSERTED.SensorParameterID INTO @created (KalibrasiID, SensorParameterID)
+            WITH start_end AS (
+                SELECT @bulan::timestamptz AS start_val, @bulanSelesai::timestamptz AS end_val
+            ),
+            inserted AS (
+                INSERT INTO "MstKalibrasi"
+                    ("SensorParameterID", "Versi", "TipeKalibrasi", "BerlakuMulai", "BerlakuSampai", "Aktif", "Keterangan", "CreatedBy", "CreatedDate")
+                SELECT
+                    P."SensorParameterID",
+                    COALESCE((SELECT MAX(K0."Versi") FROM "MstKalibrasi" K0
+                            WHERE K0."SensorParameterID" = P."SensorParameterID"), 0) + 1,
+                    COALESCE(SRC."TipeKalibrasi", 'LINEAR'),
+                    se.start_val, se.end_val, TRUE, @keterangan, @createdBy, now() AT TIME ZONE 'UTC'
+                FROM "MstSensor" S
+                INNER JOIN "MstSensorParameter" P ON P."SensorID" = S."SensorID"
+                CROSS JOIN start_end se
+                LEFT JOIN LATERAL
+                (
+                    SELECT K2."KalibrasiID", K2."TipeKalibrasi"
+                    FROM "MstKalibrasi" K2
+                    WHERE K2."SensorParameterID" = P."SensorParameterID"
+                      AND K2."BerlakuMulai" < se.start_val
+                    ORDER BY K2."BerlakuMulai" DESC, K2."Versi" DESC
+                    LIMIT 1
+                ) AS SRC ON TRUE
+                WHERE S."LoggerID" = @loggerId
+                  AND S."Aktif" = TRUE
+                  AND P."Aktif" = TRUE
+                  AND NOT EXISTS
+                  (
+                      SELECT 1 FROM "MstKalibrasi" K3
+                      WHERE K3."SensorParameterID" = P."SensorParameterID"
+                        AND K3."BerlakuMulai" >= se.start_val
+                        AND K3."BerlakuMulai" < se.start_val + INTERVAL '1 month'
+                  )
+                RETURNING "KalibrasiID", "SensorParameterID"
+            ),
+            param_insert AS (
+                INSERT INTO "MstKalibrasiParameter"
+                    ("KalibrasiID", "NamaParameter", "NilaiParameter", "Satuan", "Keterangan")
+                SELECT I."KalibrasiID", KP."NamaParameter", KP."NilaiParameter", KP."Satuan", KP."Keterangan"
+                FROM inserted AS I
+                LEFT JOIN LATERAL
+                (
+                    SELECT K2."KalibrasiID"
+                    FROM "MstKalibrasi" K2
+                    WHERE K2."SensorParameterID" = I."SensorParameterID"
+                      AND K2."BerlakuMulai" < (SELECT start_val FROM start_end)
+                    ORDER BY K2."BerlakuMulai" DESC, K2."Versi" DESC
+                    LIMIT 1
+                ) AS SRC ON TRUE
+                INNER JOIN "MstKalibrasiParameter" KP ON KP."KalibrasiID" = SRC."KalibrasiID"
+            )
             SELECT
-                P.SensorParameterID,
-                ISNULL((SELECT MAX(K0.Versi) FROM dbo.MstKalibrasi K0
-                        WHERE K0.SensorParameterID = P.SensorParameterID), 0) + 1,
-                ISNULL(SRC.TipeKalibrasi, 'LINEAR'),
-                @start, @end, 1, @keterangan, @createdBy, SYSUTCDATETIME()
-            FROM dbo.MstSensor S
-            INNER JOIN dbo.MstSensorParameter P ON P.SensorID = S.SensorID
-            CROSS APPLY
-            (
-                SELECT TOP (1) K2.KalibrasiID, K2.TipeKalibrasi
-                FROM dbo.MstKalibrasi K2
-                WHERE K2.SensorParameterID = P.SensorParameterID
-                  AND K2.BerlakuMulai < @start
-                ORDER BY K2.BerlakuMulai DESC, K2.Versi DESC
-            ) AS SRC
-            WHERE S.LoggerID = @loggerId
-              AND S.Aktif = 1
-              AND P.Aktif = 1
-              AND NOT EXISTS
-              (
-                  SELECT 1 FROM dbo.MstKalibrasi K3
-                  WHERE K3.SensorParameterID = P.SensorParameterID
-                    AND K3.BerlakuMulai >= @start
-                    AND K3.BerlakuMulai < DATEADD(MONTH, 1, @start)
-              );
-
-            INSERT INTO dbo.MstKalibrasiParameter
-                (KalibrasiID, NamaParameter, NilaiParameter, Satuan, Keterangan)
-            SELECT C.KalibrasiID, KP.NamaParameter, KP.NilaiParameter, KP.Satuan, KP.Keterangan
-            FROM @created AS C
-            CROSS APPLY
-            (
-                SELECT TOP (1) K2.KalibrasiID
-                FROM dbo.MstKalibrasi K2
-                WHERE K2.SensorParameterID = C.SensorParameterID
-                  AND K2.BerlakuMulai < @start
-                ORDER BY K2.BerlakuMulai DESC, K2.Versi DESC
-            ) AS SRC
-            INNER JOIN dbo.MstKalibrasiParameter KP ON KP.KalibrasiID = SRC.KalibrasiID;
-
-            SELECT
-                C.KalibrasiID, C.SensorParameterID,
-                P.ParameterCode, P.NamaParameter,
-                K.Versi, K.BerlakuMulai, K.BerlakuSampai
-            FROM @created AS C
-            INNER JOIN dbo.MstKalibrasi K ON K.KalibrasiID = C.KalibrasiID
-            INNER JOIN dbo.MstSensorParameter P ON P.SensorParameterID = C.SensorParameterID
-            ORDER BY P.SensorParameterID;
+                I."KalibrasiID", I."SensorParameterID",
+                P."ParameterCode", P."NamaParameter",
+                K."Versi", K."BerlakuMulai", K."BerlakuSampai"
+            FROM inserted AS I
+            INNER JOIN "MstKalibrasi" K ON K."KalibrasiID" = I."KalibrasiID"
+            INNER JOIN "MstSensorParameter" P ON P."SensorParameterID" = I."SensorParameterID"
+            ORDER BY P."SensorParameterID";
 
             SELECT COUNT(*)
-            FROM dbo.MstSensor S
-            INNER JOIN dbo.MstSensorParameter P ON P.SensorID = S.SensorID
-            WHERE S.LoggerID = @loggerId AND S.Aktif = 1 AND P.Aktif = 1;
+            FROM "MstSensor" S
+            INNER JOIN "MstSensorParameter" P ON P."SensorID" = S."SensorID"
+            WHERE S."LoggerID" = @loggerId AND S."Aktif" = TRUE AND P."Aktif" = TRUE;
             """;
 
         try
@@ -425,10 +427,10 @@ public class WadCalibrationController(
             var connection = await OpenAsync(ct);
 
             const string targetSql = """
-                SELECT K.KalibrasiID, P.ParameterCode
-                FROM dbo.MstKalibrasi K
-                INNER JOIN dbo.MstSensorParameter P ON P.SensorParameterID = K.SensorParameterID
-                WHERE K.KalibrasiID = @kalibrasiId;
+                SELECT K."KalibrasiID", P."ParameterCode"
+                FROM "MstKalibrasi" K
+                INNER JOIN "MstSensorParameter" P ON P."SensorParameterID" = K."SensorParameterID"
+                WHERE K."KalibrasiID" = @kalibrasiId;
                 """;
 
             string? parameterCode = null;
@@ -441,9 +443,9 @@ public class WadCalibrationController(
             if (parameterCode is null) return NotFound(new { message = "Periode kalibrasi tidak ditemukan." });
 
             const string nilaiSql = """
-                SELECT NamaParameter, NilaiParameter
-                FROM dbo.MstKalibrasiParameter
-                WHERE KalibrasiID = @kalibrasiId;
+                SELECT "NamaParameter", "NilaiParameter"
+                FROM "MstKalibrasiParameter"
+                WHERE "KalibrasiID" = @kalibrasiId;
                 """;
 
             var existing = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
@@ -473,7 +475,7 @@ public class WadCalibrationController(
             {
                 await using var command = CreateCommand(
                     connection,
-                    "UPDATE dbo.MstKalibrasi SET Keterangan = @keterangan WHERE KalibrasiID = @kalibrasiId;",
+                    "UPDATE \"MstKalibrasi\" SET \"Keterangan\" = @keterangan WHERE \"KalibrasiID\" = @kalibrasiId;",
                     ("@kalibrasiId", kalibrasiId, DbType.Int64),
                     ("@keterangan", keterangan, DbType.String));
                 command.Transaction = transaction;
@@ -483,9 +485,9 @@ public class WadCalibrationController(
             foreach (var (name, value) in changed)
             {
                 const string updateSql = """
-                    UPDATE dbo.MstKalibrasiParameter
-                    SET NilaiParameter = @nilai
-                    WHERE KalibrasiID = @kalibrasiId AND NamaParameter = @nama;
+                    UPDATE "MstKalibrasiParameter"
+                    SET "NilaiParameter" = @nilai
+                    WHERE "KalibrasiID" = @kalibrasiId AND "NamaParameter" = @nama;
                     """;
 
                 int affected;
@@ -504,7 +506,7 @@ public class WadCalibrationController(
                     await using var insert = CreateCommand(
                         connection,
                         """
-                        INSERT INTO dbo.MstKalibrasiParameter (KalibrasiID, NamaParameter, NilaiParameter, Satuan, Keterangan)
+                        INSERT INTO "MstKalibrasiParameter" ("KalibrasiID", "NamaParameter", "NilaiParameter", "Satuan", "Keterangan")
                         VALUES (@kalibrasiId, @nama, @nilai, NULL, NULL);
                         """,
                         ("@kalibrasiId", kalibrasiId, DbType.Int64),
@@ -599,7 +601,7 @@ public class WadCalibrationController(
     {
         await using var command = CreateCommand(
             connection,
-            "SELECT Keterangan FROM dbo.MstKalibrasi WHERE KalibrasiID = @kalibrasiId;",
+            "SELECT \"Keterangan\" FROM \"MstKalibrasi\" WHERE \"KalibrasiID\" = @kalibrasiId;",
             ("@kalibrasiId", kalibrasiId, DbType.Int64));
 
         var value = await command.ExecuteScalarAsync(ct);

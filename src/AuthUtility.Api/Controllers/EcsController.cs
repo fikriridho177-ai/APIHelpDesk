@@ -39,43 +39,43 @@ public class EcsController(
     public Task<IActionResult> GetCurahHujan(string date1, string date2) =>
         Query(date1, date2, @"
             SELECT
-                V.LoggerID, V.LoggerCode, V.NamaLogger, V.Lokasi,
-                V.Latitude, V.Longitude, V.IntervalMenit,
-                V.SensorID, V.SensorCode, V.NamaSensor,
-                V.SensorParameterID, V.ParameterCode, V.NamaParameter,
-                V.JenisParameter, V.RawUnit, V.Satuan AS OutputUnit,
-                V.RawID, V.TanggalSensor, V.ReceivedAt, V.DelayDetik,
-                V.KetRaw AS Ket, V.RawDtlID, V.RawValue,
-                CAST(NULL AS varchar(200)) AS RawText,
-                V.StatusData,
-                V.RawDtlID AS HasilID,
-                V.NilaiKalibrasi AS NilaiHasil,
-                V.Satuan,
-                V.VersiKalibrasi AS VersiProses,
-                V.StatusKalibrasi AS StatusHasil,
-                V.TanggalSensor AS ProcessedAt,
-                V.KalibrasiID,
-                V.VersiKalibrasi,
-                V.TipeKalibrasi,
-                V.KalibrasiBerlakuMulai AS BerlakuMulai,
-                V.KalibrasiBerlakuSampai AS BerlakuSampai,
-                V.KeteranganKalibrasi AS Keterangan,
-                V.TanggalSensor AS Tanggal
-            FROM dbo.vw_WadLoggerKalibrasi AS V
-            WHERE V.TanggalSensor >= @date1
-              AND V.TanggalSensor < DATEADD(DAY, 1, @date2)
-            ORDER BY V.LoggerID, V.SensorParameterID, V.TanggalSensor");
+                V.""LoggerID"", V.""LoggerCode"", V.""NamaLogger"", V.""Lokasi"",
+                V.""Latitude"", V.""Longitude"", V.""IntervalMenit"",
+                V.""SensorID"", V.""SensorCode"", V.""NamaSensor"",
+                V.""SensorParameterID"", V.""ParameterCode"", V.""NamaParameter"",
+                V.""JenisParameter"", V.""RawUnit"", V.""Satuan"" AS ""OutputUnit"",
+                V.""RawID"", V.""TanggalSensor"", V.""ReceivedAt"", V.""DelayDetik"",
+                V.""KetRaw"" AS ""Ket"", V.""RawDtlID"", V.""RawValue"",
+                CAST(NULL AS varchar(200)) AS ""RawText"",
+                V.""StatusData"",
+                V.""RawDtlID"" AS ""HasilID"",
+                V.""NilaiKalibrasi"" AS ""NilaiHasil"",
+                V.""Satuan"",
+                V.""VersiKalibrasi"" AS ""VersiProses"",
+                V.""StatusKalibrasi"" AS ""StatusHasil"",
+                V.""TanggalSensor"" AS ""ProcessedAt"",
+                V.""KalibrasiID"",
+                V.""VersiKalibrasi"",
+                V.""TipeKalibrasi"",
+                V.""KalibrasiBerlakuMulai"" AS ""BerlakuMulai"",
+                V.""KalibrasiBerlakuSampai"" AS ""BerlakuSampai"",
+                V.""KeteranganKalibrasi"" AS ""Keterangan"",
+                V.""TanggalSensor"" AS ""Tanggal""
+            FROM ""vw_WadLoggerKalibrasi"" AS V
+            WHERE V.""TanggalSensor"" >= @date1
+              AND V.""TanggalSensor"" < @date2::date + INTERVAL '1 day'
+            ORDER BY V.""LoggerID"", V.""SensorParameterID"", V.""TanggalSensor""");
 
     // GET api/ecs/tmak/2026-10-01/2026-10-14
     // = ECS_Tmak/GetMonTmakNew/{date1}/{date2}/{userid}; user ECS dari appsettings Ecs:UserId.
     [HttpGet("tmak/{date1}/{date2}")]
     public Task<IActionResult> GetTmak(string date1, string date2) =>
         Query(date1, date2, @"
-            SELECT Tanggal, KodeBlok, Nilai, KoordinatX, KoordinatY, ket
-            FROM vw_ECSMonTmak
-            WHERE CONVERT(DATE, Tanggal) BETWEEN @date1 AND @date2
-              AND UserID = @userid
-            ORDER BY Tanggal",
+            SELECT ""Tanggal"", ""KodeBlok"", ""Nilai"", ""KoordinatX"", ""KoordinatY"", ""ket""
+            FROM ""vw_ECSMonTmak""
+            WHERE ""Tanggal""::date BETWEEN @date1 AND @date2
+              AND ""UserID"" = @userid
+            ORDER BY ""Tanggal""",
             ("@userid", configuration["Ecs:UserId"] ?? ""));
 
     // GET api/ecs/kelembapan/2026-10-01/2026-10-14
@@ -84,16 +84,16 @@ public class EcsController(
     public Task<IActionResult> GetKelembapan(string date1, string date2) =>
         Query(date1, date2, @"
             SELECT
-                V.TanggalSensor  AS Tanggal,
-                V.NamaLogger     AS Lokasi,
-                V.NilaiKalibrasi AS NilaiKelembapan,
-                V.LoggerCode     AS IdSensor
-            FROM dbo.vw_WadLoggerKalibrasi AS V
-            WHERE V.ParameterCode = 'SOIL_MOISTURE'
-              AND V.NilaiKalibrasi IS NOT NULL
-              AND V.TanggalSensor >= @date1
-              AND V.TanggalSensor < DATEADD(DAY, 1, @date2)
-            ORDER BY V.TanggalSensor");
+                V.""TanggalSensor""  AS ""Tanggal"",
+                V.""NamaLogger""     AS ""Lokasi"",
+                V.""NilaiKalibrasi"" AS ""NilaiKelembapan"",
+                V.""LoggerCode""     AS ""IdSensor""
+            FROM ""vw_WadLoggerKalibrasi"" AS V
+            WHERE V.""ParameterCode"" = 'SOIL_MOISTURE'
+              AND V.""NilaiKalibrasi"" IS NOT NULL
+              AND V.""TanggalSensor"" >= @date1
+              AND V.""TanggalSensor"" < @date2::date + INTERVAL '1 day'
+            ORDER BY V.""TanggalSensor""");
 
     /* =========================================================
        HELPER
