@@ -14,6 +14,8 @@ public class AppDbContext : DbContext
     public DbSet<UtlUser> Users =>
         Set<UtlUser>();
 
+    public DbSet<RequesterUserProfile> RequesterUserProfiles => Set<RequesterUserProfile>();
+
     public DbSet<UtlGroup> Groups =>
         Set<UtlGroup>();
 
@@ -96,6 +98,9 @@ public class AppDbContext : DbContext
 
     // Staging edit layer WebGIS + approval (Tahap 2). Lihat 2026-11-26-gis-edit-staging.sql
     public DbSet<GisLayerEdit> GisLayerEdits => Set<GisLayerEdit>();
+
+    // Master geometri persil dari import GeoJSON. Lihat 2026-12-08-persil-geom-master-no-postgis.sql
+    public DbSet<MstPersilGeom> MstPersilGeoms => Set<MstPersilGeom>();
     public DbSet<QcPemborong> QcPemborong => Set<QcPemborong>();
     public DbSet<QcMandor> QcMandors => Set<QcMandor>();
     public DbSet<QcJenisPupuk> QcJenisPupuk => Set<QcJenisPupuk>();
@@ -132,6 +137,15 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<UtlUser>()
             .ToTable("UtlUser");
+
+        modelBuilder.Entity<RequesterUserProfile>(entity =>
+        {
+            entity.ToView("vwUtlUser");
+            entity.HasKey(profile => profile.Id);
+            entity.Property(profile => profile.CompanyId).HasColumnName("CompanyID");
+            entity.Property(profile => profile.DeptId).HasColumnName("DeptID");
+            entity.Property(profile => profile.Department).HasColumnName("Departemen");
+        });
 
         modelBuilder.Entity<UtlUser>()
             .Property(x => x.Nik)
@@ -774,6 +788,34 @@ public class AppDbContext : DbContext
             entity.Property(x => x.SubmittedAt).HasColumnType("timestamptz");
             entity.Property(x => x.ReviewedAt).HasColumnType("timestamptz");
             entity.HasOne<LynRequest>().WithMany().HasForeignKey(x => x.TicketId).OnDelete(DeleteBehavior.SetNull);
+        });
+
+        // MstPersilGeom — master geometri persil dari import GeoJSON (tanpa PostGIS).
+        modelBuilder.Entity<MstPersilGeom>(entity =>
+        {
+            entity.ToTable("MstPersilGeom");
+            entity.HasKey(x => x.Id);
+            entity.HasIndex(x => x.Sumber);
+            entity.HasIndex(x => x.KodePersil);
+            entity.HasIndex(x => new { x.Sumber, x.KodePersil }).IsUnique();
+            entity.Property(x => x.Sumber).HasMaxLength(50).IsRequired();
+            entity.Property(x => x.KodePersil).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.PersilId).HasMaxLength(100);
+            entity.Property(x => x.NamaPersil).HasMaxLength(200);
+            entity.Property(x => x.Komoditas).HasMaxLength(100);
+            entity.Property(x => x.KodeWilayah).HasMaxLength(50);
+            entity.Property(x => x.KodeAfdeling).HasMaxLength(50);
+            entity.Property(x => x.KodeDivisi).HasMaxLength(50);
+            entity.Property(x => x.JenisLahan).HasMaxLength(100);
+            entity.Property(x => x.LuasHa).HasPrecision(18, 4);
+            entity.Property(x => x.StatusLahan).HasMaxLength(100);
+            entity.Property(x => x.GeoJson).HasColumnType("jsonb");
+            entity.Property(x => x.BboxWest).HasPrecision(18, 10);
+            entity.Property(x => x.BboxSouth).HasPrecision(18, 10);
+            entity.Property(x => x.BboxEast).HasPrecision(18, 10);
+            entity.Property(x => x.BboxNorth).HasPrecision(18, 10);
+            entity.Property(x => x.ImportedAt).HasColumnType("timestamptz");
+            entity.Property(x => x.UpdatedAt).HasColumnType("timestamptz");
         });
 
         // QcPemborong — master pemborong (LOCAL / SYNC)

@@ -92,6 +92,115 @@ public class GisPersilController(
         return Ok(new { r.Dibaca, r.Baru, r.Diperbarui, r.Dinonaktifkan, r.TanpaKoordinat, r.SyncedAt });
     }
 
+    // Geometri persil dari MstPersilGeom (hasil import GeoJSON).
+    // Mengembalikan GeoJSON FeatureCollection untuk ditampilkan di peta.
+    [HttpGet("persil/geom")]
+    [ResponseCache(Location = ResponseCacheLocation.None, NoStore = true)]
+    public async Task<IActionResult> ListPersilGeom(
+        [FromQuery] string? sumber,
+        [FromQuery] string? kodePersil,
+        [FromQuery] bool onlyActive = true,
+        [FromQuery] int limit = 5000,
+        CancellationToken ct = default)
+    {
+        if (!await CanReadAsync()) return Forbid();
+
+        limit = Math.Clamp(limit, 1, 10000);
+        var query = db.Set<MstPersilGeom>().AsNoTracking().AsQueryable();
+        if (onlyActive) query = query.Where(x => x.Aktif);
+        if (!string.IsNullOrWhiteSpace(sumber))
+            query = query.Where(x => x.Sumber == sumber.Trim().ToUpperInvariant());
+        if (!string.IsNullOrWhiteSpace(kodePersil))
+            query = query.Where(x => x.KodePersil == kodePersil.Trim());
+
+        var rows = await query
+            .OrderBy(x => x.Sumber).ThenBy(x => x.KodePersil)
+            .Take(limit)
+            .Select(x => new
+            {
+                x.Id, x.Sumber, x.KodePersil, x.NamaPersil, x.Komoditas,
+                x.KodeWilayah, x.KodeAfdeling, x.KodeDivisi, x.LuasHa, x.StatusLahan,
+                x.GeoJson,
+            })
+            .ToListAsync(ct);
+
+        // Satu sumber kebenaran: properti fitur diambil dari kolom tabel.
+        // Nilai GeoJSON lama hanya dipakai bila kolomnya kosong, supaya legenda, tooltip dan popup membaca nama field yang sama.
+        var features = rows.Select(r =>
+        {
+            System.Text.Json.JsonElement geometry = default;
+            System.Text.Json.JsonElement jsonProps = default;
+            if (r.GeoJson.HasValue && r.GeoJson.Value.ValueKind == System.Text.Json.JsonValueKind.Object)
+            {
+                if (r.GeoJson.Value.TryGetProperty("geometry", out var geom))
+                    geometry = geom;
+                if (r.GeoJson.Value.TryGetProperty("properties", out var p))
+                    jsonProps = p;
+            }
+
+            var merged = new Dictionary<string, string>();
+            void PutText(string name, string? value)
+            {
+                if (!string.IsNullOrWhiteSpace(value))
+                    merged[name] = System.Text.Json.JsonSerializer.Serialize(value.Trim());
+            }
+
+            PutText("Persil", r.KodePersil);
+            PutText("Wilayah", r.KodeWilayah);
+            PutText("Divisi", r.KodeDivisi);
+            PutText("Afdeling", r.KodeAfdeling);
+            PutText("NamaPersil", r.NamaPersil);
+            PutText("Komoditas", r.Komoditas);
+            PutText("StatusLahan", r.StatusLahan);
+            PutText("Sumber", r.Sumber);
+            merged["Id"] = r.Id.ToString();
+            if (r.LuasHa.HasValue)
+                merged["LuasHa"] = r.LuasHa.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+            // Kode gabungan dari file GIS tetap dipakai bila ada; kolom hanya mengisi yang kosong.
+            var punyaKodeGabung = jsonProps.ValueKind == System.Text.Json.JsonValueKind.Object
+                && jsonProps.TryGetProperty("kode_join", out var kodeGabung)
+                && kodeGabung.ValueKind == System.Text.Json.JsonValueKind.String
+                && !string.IsNullOrWhiteSpace(kodeGabung.GetString());
+            if (!punyaKodeGabung)
+            {
+                var gabung = new[] { r.KodeWilayah, r.KodeDivisi, r.KodePersil }
+                    .Where(x => !string.IsNullOrWhiteSpace(x))
+                    .Select(x => x!.Trim())
+                    .ToArray();
+                if (gabung.Length > 1)
+                    merged["kode_join"] = System.Text.Json.JsonSerializer.Serialize(string.Join("-", gabung));
+            }
+
+            if (jsonProps.ValueKind == System.Text.Json.JsonValueKind.Object)
+            {
+                foreach (var prop in jsonProps.EnumerateObject())
+                    if (!merged.ContainsKey(prop.Name))
+                        merged[prop.Name] = prop.Value.GetRawText();
+            }
+
+            var payload = "{" + string.Join(",", merged.Select(kv =>
+                System.Text.Json.JsonSerializer.Serialize(kv.Key) + ":" + kv.Value)) + "}";
+            using var mergedDoc = System.Text.Json.JsonDocument.Parse(payload);
+
+            return new
+            {
+                type = "Feature",
+                id = r.Id,
+                geometry,
+                properties = mergedDoc.RootElement,
+            };
+        });
+
+        return Ok(new
+        {
+            type = "FeatureCollection",
+            features,
+            totalFeatures = rows.Count,
+            sumber = sumber?.ToUpperInvariant(),
+        });
+    }
+
     private async Task<bool> CanReadAsync()
     {
         if (await permissions.HasPermissionAsync(User, GisMenu, MenuPermission.Read)) return true;

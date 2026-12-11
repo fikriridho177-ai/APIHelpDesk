@@ -146,6 +146,7 @@ builder.Services.AddScoped<AuthUtility.Api.Gis.IPersilMasterSourceReader, AuthUt
 builder.Services.AddScoped<AuthUtility.Api.Gis.PersilMasterSyncService>();
 builder.Services.AddHostedService<AuthUtility.Api.Gis.PersilMasterSyncHostedService>();
 builder.Services.AddSingleton<AuthUtility.Api.Gis.GisWebGisPublisher>();
+builder.Services.AddScoped<AuthUtility.Api.Gis.PersilGeomPublisher>();
 
 // Database MyKTTATest (SQL Server) - hanya dibaca, data sensor ECS Monitoring (akses WAD)
 builder.Services.AddDbContext<MyKTTATestDbContext>(options =>
@@ -358,6 +359,7 @@ using (var scope = app.Services.CreateScope())
     {
         await AuthUtility.Api.Sensus.SensusBusinessSetup.EnsureAsync(db);
         await AuthUtility.Api.Dashboards.DivisionDashboardMenuSync.EnsureAsync(db);
+        await AuthUtility.Api.Presence.PresenceMenuSetup.EnsureAsync(db);
         if (await AuthUtility.Api.Sensus.SensusWebMenuSync.EnsureAsync(db))
             app.Logger.LogInformation("Menu web RNA telah disinkronkan ke UtlMenu untuk Management Menu dan Hak Akses.");
 
