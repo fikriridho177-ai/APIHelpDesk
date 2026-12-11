@@ -91,6 +91,136 @@ internal sealed partial class GisLayerFiles(IConfiguration configuration)
         return (doc.RootElement.Clone(), sourceEpsg);
     }
 
+    // Impor GeoJSON: EPSG 4326 dibaca langsung tanpa GDAL; CRS lain diproyeksikan dengan ogr2ogr.
+    // GeoJSON boleh tidak mencantumkan CRS, jadi urutan sumbernya: EPSG isi form -> anggota "crs" lama -> 4326.
+    public async Task<(JsonElement Geometry, int Epsg)> ReadGeoJsonAsync(IFormFile file, int? epsg, CancellationToken ct)
+    {
+        if (Path.GetExtension(file.FileName).ToLowerInvariant() is not (".geojson" or ".json"))
+            throw new InvalidDataException("Pilih file .geojson atau .json.");
+        using var workspace = new Workspace();
+        var source = workspace.PathFor("source.geojson");
+        await using (var output = File.Create(source)) await file.CopyToAsync(output, ct);
+        if (new FileInfo(source).Length > MaxUpload)
+            throw new InvalidDataException("File GeoJSON melebihi 25 MB.");
+
+        var (declared, outsideRange) = await ProbeGeoJsonAsync(source, ct);
+        var sourceEpsg = epsg ?? declared ?? 4326;
+        if (sourceEpsg == 4326 && outsideRange is { } sample)
+            throw new InvalidDataException(GisLayerGeometry.OutsideWgs84Message(sample[0], sample[1]));
+        if (sourceEpsg != 4326)
+        {
+            var projected = workspace.PathFor("output.geojson");
+            await RunAsync("ogr2ogr", ct, "-if", "GeoJSON", "-f", "GeoJSON", "-s_srs", $"EPSG:{sourceEpsg}",
+                "-t_srs", "EPSG:4326", "-lco", "RFC7946=YES", "-dim", "XY", projected, source);
+            source = projected;
+        }
+        return (await ParseGeoJsonAsync(source, ct), sourceEpsg);
+    }
+
+    private static async Task<(int? Crs, double[]? OutsideWgs84)> ProbeGeoJsonAsync(string path, CancellationToken ct)
+    {
+        try
+        {
+            await using var stream = File.OpenRead(path);
+            using var document = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
+            return (DeclaredCrs(document.RootElement), FirstOutsideWgs84(document.RootElement));
+        }
+        catch (JsonException)
+        {
+            throw new InvalidDataException("File bukan JSON/GeoJSON yang valid.");
+        }
+    }
+
+    private static int? DeclaredCrs(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("crs", out var crs) ||
+            !crs.TryGetProperty("properties", out var properties) ||
+            !properties.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String) return null;
+        var match = GeoJsonCrs().Match(name.GetString()!);
+        return match.Success && int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var code)
+            ? code : null;
+    }
+
+    private static double[]? FirstOutsideWgs84(JsonElement node, int depth = 0)
+    {
+        if (depth > 6) return null;
+        if (node.ValueKind != JsonValueKind.Object) return ScanCoordinates(node, depth);
+        if (node.TryGetProperty("coordinates", out var coordinates)) return ScanCoordinates(coordinates, depth + 1);
+        if (node.TryGetProperty("geometry", out var geometry)) return FirstOutsideWgs84(geometry, depth + 1);
+        if (node.TryGetProperty("features", out var features) && features.ValueKind == JsonValueKind.Array)
+            foreach (var feature in features.EnumerateArray())
+                if (FirstOutsideWgs84(feature, depth + 1) is { } found) return found;
+        return null;
+    }
+
+    private static double[]? ScanCoordinates(JsonElement node, int depth)
+    {
+        if (depth > 8 || node.ValueKind != JsonValueKind.Array) return null;
+        if (node.GetArrayLength() >= 2 && node[0].ValueKind == JsonValueKind.Number && node[1].ValueKind == JsonValueKind.Number)
+        {
+            var x = node[0].GetDouble();
+            var y = node[1].GetDouble();
+            return x is >= -180 and <= 180 && y is >= -90 and <= 90 ? null : [x, y];
+        }
+        foreach (var item in node.EnumerateArray())
+            if (ScanCoordinates(item, depth + 1) is { } found) return found;
+        return null;
+    }
+
+    internal static async Task<JsonElement> ParseGeoJsonAsync(string path, CancellationToken ct)
+    {
+        if (new FileInfo(path).Length > 12 * 1024 * 1024)
+            throw new InvalidDataException("GeoJSON hasil konversi melebihi 12 MB.");
+        await using var stream = File.OpenRead(path);
+        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
+        var root = document.RootElement;
+        var type = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("type", out var name) && name.ValueKind == JsonValueKind.String
+            ? name.GetString()
+            : null;
+
+        if (type == "FeatureCollection")
+        {
+            if (!root.TryGetProperty("features", out var features) || features.ValueKind != JsonValueKind.Array)
+                throw new InvalidDataException("FeatureCollection GeoJSON harus memiliki larik features.");
+            if (features.GetArrayLength() is 0 or > 5000)
+                throw new InvalidDataException("GeoJSON harus berisi 1 sampai 5.000 feature.");
+            foreach (var feature in features.EnumerateArray()) EnsureFeatureGeometry(feature);
+            return root.Clone();
+        }
+        if (type == "Feature")
+        {
+            EnsureFeatureGeometry(root);
+            return WrapFeatures(root);
+        }
+        if (type is "Point" or "MultiPoint" or "LineString" or "MultiLineString" or "Polygon" or "MultiPolygon")
+        {
+            if (!root.TryGetProperty("coordinates", out _))
+                throw new InvalidDataException("GeoJSON geometri harus memiliki coordinates.");
+            return WrapFeatures(JsonSerializer.SerializeToElement(new
+            {
+                type = "Feature", properties = (object?)null, geometry = root,
+            }));
+        }
+        throw new InvalidDataException("File harus berisi FeatureCollection, Feature, atau geometri Point/Line/Polygon.");
+    }
+
+    private static JsonElement WrapFeatures(params JsonElement[] features) =>
+        JsonSerializer.SerializeToElement(new { type = "FeatureCollection", features });
+
+    // Hanya geometri vektor yang bisa dianalisis layer ini; atribut fitur dibiarkan apa adanya.
+    private static void EnsureFeatureGeometry(JsonElement feature)
+    {
+        if (feature.ValueKind != JsonValueKind.Object ||
+            !feature.TryGetProperty("type", out var type) || type.GetString() != "Feature" ||
+            !feature.TryGetProperty("geometry", out var geometry) || geometry.ValueKind != JsonValueKind.Object ||
+            !geometry.TryGetProperty("type", out var geometryType) || geometryType.ValueKind != JsonValueKind.String)
+            throw new InvalidDataException("Setiap feature GeoJSON harus memiliki objek geometry.");
+        if (geometryType.GetString() is not ("Point" or "MultiPoint" or "LineString" or "MultiLineString" or "Polygon" or "MultiPolygon"))
+            throw new InvalidDataException("GeoJSON hanya mendukung geometri Point, Line, dan Polygon.");
+        if (!geometry.TryGetProperty("coordinates", out _))
+            throw new InvalidDataException("Geometri feature tidak memiliki coordinates.");
+    }
+
     public async Task<(object Metadata, byte[] Original, byte[] Preview)> ReadRasterAsync(
         IFormFile file, int? epsg, string? inputExtent, CancellationToken ct)
     {
@@ -259,4 +389,8 @@ internal sealed partial class GisLayerFiles(IConfiguration configuration)
 
     [GeneratedRegex(@"EPSG:(\d+)")]
     private static partial Regex EpsgCode();
+
+    // Bentuk lama GeoJSON: "urn:ogc:def:crs:EPSG::32648" atau "EPSG:32648".
+    [GeneratedRegex(@"EPSG:+(\d+)")]
+    private static partial Regex GeoJsonCrs();
 }

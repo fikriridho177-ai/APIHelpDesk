@@ -57,3 +57,29 @@ public static class GisEditStatus
     public static bool IsDraftable(string status) =>
         status is Draf or PerluPerbaikan;
 }
+
+// Master geometri persil (polygon) dari import GeoJSON RSUP/GHS/RSTM.
+// Disimpan di helpdeskasd tanpa PostGIS; geometri sebagai GeoJSON jsonb.
+public class MstPersilGeom
+{
+    public int Id { get; set; }
+    public string Sumber { get; set; } = ""; // 'RSUP', 'GHS', 'RSTM'
+    public string KodePersil { get; set; } = "";
+    public string? PersilId { get; set; }
+    public string? NamaPersil { get; set; }
+    public string? Komoditas { get; set; }
+    public string? KodeWilayah { get; set; }
+    public string? KodeAfdeling { get; set; }
+    public string? KodeDivisi { get; set; }
+    public string? JenisLahan { get; set; }
+    public decimal? LuasHa { get; set; }
+    public string? StatusLahan { get; set; }
+    public bool Aktif { get; set; } = true;
+    public System.Text.Json.JsonElement? GeoJson { get; set; }
+    public decimal? BboxWest { get; set; }
+    public decimal? BboxSouth { get; set; }
+    public decimal? BboxEast { get; set; }
+    public decimal? BboxNorth { get; set; }
+    public DateTime ImportedAt { get; set; }
+    public DateTime? UpdatedAt { get; set; }
+}
