@@ -118,6 +118,8 @@ public class AppDbContext : DbContext
     public DbSet<WadSubsidenStake> WadSubsidenStakes => Set<WadSubsidenStake>();
     public DbSet<WadSiponInspection> WadSiponInspections => Set<WadSiponInspection>();
     public DbSet<WadFloodedLandObservation> WadFloodedLandObservations => Set<WadFloodedLandObservation>();
+    public DbSet<WadWorkOrder> WadWorkOrders => Set<WadWorkOrder>();
+    public DbSet<WadWorkOrderHistory> WadWorkOrderHistories => Set<WadWorkOrderHistory>();
 
 
     protected override void OnModelCreating(
@@ -1304,6 +1306,63 @@ public class AppDbContext : DbContext
             entity.Property(x => x.Keterangan).HasColumnName("keterangan").HasMaxLength(1000);
             entity.Property(x => x.CreatedBy).HasColumnName("created_by").HasMaxLength(150);
             entity.Property(x => x.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
+        });
+
+        // WadWorkOrder — orkestrasi pekerjaan lapangan. Hasil pencatatan tetap pada
+        // tabel operasional aslinya, ditunjuk lewat ResultType/ResultId.
+        modelBuilder.Entity<WadWorkOrder>(entity =>
+        {
+            entity.ToTable("TrnWadWorkOrder");
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.Title).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.Description).HasMaxLength(2000);
+            entity.Property(x => x.WorkType).HasMaxLength(30).IsRequired();
+            entity.Property(x => x.Priority).HasMaxLength(10).IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(30).IsRequired();
+            entity.Property(x => x.Wilayah).HasMaxLength(100);
+            entity.Property(x => x.LocationText).HasMaxLength(200);
+            entity.Property(x => x.Latitude).HasPrecision(10, 6);
+            entity.Property(x => x.Longitude).HasPrecision(10, 6);
+            entity.Property(x => x.AssigneeName).HasMaxLength(150);
+            entity.Property(x => x.CreatedByName).HasMaxLength(150).IsRequired();
+            entity.Property(x => x.VerifiedByName).HasMaxLength(150);
+            entity.Property(x => x.ReturnReason).HasMaxLength(500);
+            entity.Property(x => x.ResultType).HasMaxLength(30);
+            entity.Property(x => x.CreatedAt).HasColumnType("timestamptz");
+            entity.Property(x => x.UpdatedAt).HasColumnType("timestamptz");
+            entity.Property<uint>("xmin").IsRowVersion();
+
+            entity.HasIndex(x => x.Status);
+            entity.HasIndex(x => x.AssigneeUserId);
+            entity.HasIndex(x => x.DueDate);
+            entity.HasIndex(x => x.SubmitRequestId).IsUnique();
+            entity.HasIndex(x => new { x.ObjectId, x.DueDate });
+
+            entity.HasOne(x => x.Object)
+                .WithMany()
+                .HasForeignKey(x => x.ObjectId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasMany(x => x.History)
+                .WithOne(x => x.WorkOrder)
+                .HasForeignKey(x => x.WorkOrderId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // WadWorkOrderHistory — jejak audit append-only, tanpa endpoint ubah/hapus.
+        modelBuilder.Entity<WadWorkOrderHistory>(entity =>
+        {
+            entity.ToTable("TrnWadWorkOrderHistory");
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.FromStatus).HasMaxLength(30);
+            entity.Property(x => x.ToStatus).HasMaxLength(30).IsRequired();
+            entity.Property(x => x.ActorName).HasMaxLength(150).IsRequired();
+            entity.Property(x => x.Note).HasMaxLength(500);
+            entity.Property(x => x.CreatedAt).HasColumnType("timestamptz");
+
+            entity.HasIndex(x => new { x.WorkOrderId, x.CreatedAt });
         });
     }
 }
