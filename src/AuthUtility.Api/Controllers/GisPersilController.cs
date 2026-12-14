@@ -23,6 +23,8 @@ public class GisPersilController(
     private static readonly string[] WadFieldMenus =
     [
         "WAD_ECS_LAHAN_TERGENANG", "WAD_ECS_PENGAMATAN_AIR", "WAD_ECS_SUBSIDEN_GAMBUT",
+        // Petugas lapangan memilih persil dari daftar ini sebelum mengirim catatan.
+        "WAD_ECS_PEKERJAAN",
     ];
 
     // Daftar persil untuk pilihan tervalidasi (form WAD, editor GIS).
