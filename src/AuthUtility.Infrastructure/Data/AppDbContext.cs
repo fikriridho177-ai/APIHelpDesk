@@ -1331,7 +1331,7 @@ public class AppDbContext : DbContext
             entity.Property(x => x.ResultType).HasMaxLength(30);
             entity.Property(x => x.CreatedAt).HasColumnType("timestamptz");
             entity.Property(x => x.UpdatedAt).HasColumnType("timestamptz");
-            entity.Property<uint>("xmin").IsRowVersion();
+            entity.Property(x => x.RowVersion).HasColumnName("RowVersion").IsConcurrencyToken();
 
             entity.HasIndex(x => x.Status);
             entity.HasIndex(x => x.AssigneeUserId);

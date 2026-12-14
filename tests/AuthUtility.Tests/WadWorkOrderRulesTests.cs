@@ -168,4 +168,24 @@ public class WadWorkOrderRulesTests
         Assert.NotEmpty(WadWorkOrderType.All);
         Assert.All(WadWorkOrderType.All, t => Assert.True(WadWorkOrderRules.IsValidType(t)));
     }
+
+    [Fact]
+    public void Doer_role_is_checked_apart_from_status_legality()
+    {
+        var assigned = new WadWorkOrder
+        {
+            Id = 9, Status = WadWorkOrderStatus.Assigned, AssigneeUserId = 17,
+            WorkType = WadWorkOrderType.Other, Priority = WadWorkOrderPriority.Normal, CreatedByUserId = 1
+        };
+
+        // Peran: hanya pemegang penugasan, admin boleh menolong.
+        Assert.True(WadWorkOrderRules.IsDoer(assigned, 17, false));
+        Assert.False(WadWorkOrderRules.IsDoer(assigned, 45, false));
+        Assert.True(WadWorkOrderRules.IsDoer(assigned, 45, true));
+        Assert.False(WadWorkOrderRules.IsDoer(null, 17, true));
+
+        // Status: pertanyaan terpisah, supaya 403 tidak menyamarkan 409.
+        Assert.False(WadWorkOrderRules.CanTransition(WadWorkOrderStatus.Draft, WadWorkOrderStatus.WaitingVerification));
+        Assert.True(WadWorkOrderRules.CanTransition(WadWorkOrderStatus.Assigned, WadWorkOrderStatus.InProgress));
+    }
 }

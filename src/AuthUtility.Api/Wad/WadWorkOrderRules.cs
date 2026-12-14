@@ -112,15 +112,11 @@ public static class WadWorkOrderRules
         return isManager || order.AssigneeUserId == userId;
     }
 
-    public static bool CanStart(WadWorkOrder? order, int userId, bool isSuperAdmin) =>
-        order is not null
-        && (isSuperAdmin || order.AssigneeUserId == userId)
-        && CanTransition(order.Status, WadWorkOrderStatus.InProgress);
-
-    public static bool CanSubmit(WadWorkOrder? order, int userId, bool isSuperAdmin) =>
-        order is not null
-        && (isSuperAdmin || order.AssigneeUserId == userId)
-        && CanTransition(order.Status, WadWorkOrderStatus.WaitingVerification);
+    // Hanya petugas yang ditugaskan yang mengerjakan lapangan (admin boleh menolong).
+    // Kelayakan status diperiksa terpisah lewat CanTransition supaya klien mendapat
+    // 403 untuk peran dan 409 untuk status, bukan keduanya dicampur jadi satu.
+    public static bool IsDoer(WadWorkOrder? order, int userId, bool isSuperAdmin) =>
+        order is not null && (isSuperAdmin || order.AssigneeUserId == userId);
 
     // Terlambat dihitung dari tanggal operasional lokal, bukan jam UTC/browser,
     // supaya angka dashboard tidak berubah saat tengah malam atau pindah zona.

@@ -123,6 +123,10 @@ public class WadWorkOrder
     // menghasilkan satu transisi.
     public Guid? SubmitRequestId { get; set; }
 
+    // Naik satu tiap perubahan lewat API. Dipakai sebagai optimistic concurrency:
+    // klien mengirim nilai yang dibacanya, dan permintaan dengan nilai basi ditolak.
+    public uint RowVersion { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;

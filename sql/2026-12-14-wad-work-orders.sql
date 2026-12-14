@@ -19,7 +19,14 @@
 BEGIN;
 
 /* =========================================================
-   0. Penjaga skema parsial
+   0. Perbaikan kolom untuk tabel yang dibuat versi skrip
+      sebelumnya (RowVersion dipakai sebagai optimistic lock).
+========================================================= */
+ALTER TABLE IF EXISTS "TrnWadWorkOrder"
+    ADD COLUMN IF NOT EXISTS "RowVersion" BIGINT NOT NULL DEFAULT 0;
+
+/* =========================================================
+   0b. Penjaga skema parsial
 ========================================================= */
 DO $$
 DECLARE
@@ -28,7 +35,7 @@ DECLARE
         'LocationText','Latitude','Longitude','ObjectId','AssigneeUserId','AssigneeName',
         'CreatedByUserId','CreatedByName','DueDate','StartedAt','SubmittedAt','VerifiedAt',
         'VerifiedByUserId','VerifiedByName','ReturnReason','ResultType','ResultId',
-        'SubmitRequestId','CreatedAt','UpdatedAt'
+        'SubmitRequestId','RowVersion','CreatedAt','UpdatedAt'
     ];
     missing text;
 BEGIN
@@ -79,6 +86,7 @@ CREATE TABLE IF NOT EXISTS "TrnWadWorkOrder" (
     "ResultType"       VARCHAR(30),
     "ResultId"         BIGINT,
     "SubmitRequestId"  UUID,
+    "RowVersion"       BIGINT NOT NULL DEFAULT 0,
     "CreatedAt"        TIMESTAMPTZ NOT NULL DEFAULT now(),
     "UpdatedAt"        TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT "FK_TrnWadWorkOrder_MstWadObject"
