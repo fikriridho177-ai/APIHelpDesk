@@ -126,9 +126,10 @@ public partial class GisEditController(
         {
             var term = search.Trim();
             query = query.Where(x => x.KodePersil.Contains(term)
+                || x.KodeBlok.Contains(term)
                 || (x.NamaPersil != null && x.NamaPersil.Contains(term)));
         }
-        var rows = await query.OrderBy(x => x.KodePersil).Take(limit).ToListAsync(ct);
+        var rows = await query.OrderBy(x => x.KodePersil).ThenBy(x => x.BlokSeq).Take(limit).ToListAsync(ct);
         var features = rows.Select(r =>
         {
             JsonElement geometry = default;
@@ -139,11 +140,14 @@ public partial class GisEditController(
             }
             return (object)new
             {
+                // Id baris, bukan KodePersil: satu kode bisa punya beberapa blok.
                 type = "Feature",
-                id = r.KodePersil,
+                id = r.Id.ToString(),
                 geometry,
                 properties = new
                 {
+                    id = r.Id,
+                    label = PersilFeatureLabel(r),
                     kodePersil = r.KodePersil,
                     sumber = r.Sumber,
                     namaPersil = r.NamaPersil,
@@ -151,12 +155,27 @@ public partial class GisEditController(
                     kodeWilayah = r.KodeWilayah,
                     kodeAfdeling = r.KodeAfdeling,
                     kodeDivisi = r.KodeDivisi,
+                    kodeBlok = r.KodeBlok,
+                    blokSeq = r.BlokSeq,
+                    perluDiperbaiki = r.PerluDiperbaiki,
                     luasHa = r.LuasHa,
                     statusLahan = r.StatusLahan,
                 },
             };
         }).ToList();
         return Ok(new { configured = true, features });
+    }
+
+    // Label pilihan fitur: kode saja tidak cukup untuk membedakan beberapa blok dengan kode sama.
+    private static string PersilFeatureLabel(MstPersilGeom r)
+    {
+        var bagian = new List<string>();
+        if (!string.IsNullOrWhiteSpace(r.KodeWilayah)) bagian.Add(r.KodeWilayah.Trim());
+        if (!string.IsNullOrWhiteSpace(r.KodeDivisi)) bagian.Add(r.KodeDivisi.Trim());
+        if (!string.IsNullOrWhiteSpace(r.KodeAfdeling)) bagian.Add(r.KodeAfdeling.Trim());
+        if (!string.IsNullOrWhiteSpace(r.KodeBlok)) bagian.Add($"blok {r.KodeBlok.Trim()}");
+        var akhir = bagian.Count > 0 ? $" · {string.Join("/", bagian)}" : "";
+        return $"{r.KodePersil}{akhir} · baris {r.Id}{(r.PerluDiperbaiki ? " (perlu perbaikan)" : "")}";
     }
 
     [HttpGet]
@@ -187,7 +206,30 @@ public partial class GisEditController(
                 x.CreatedByUserId, x.CreatedByName, x.CreatedAt, x.UpdatedAt,
             })
             .ToListAsync(ct);
-        return Ok(new { items });
+
+        // TargetFeatureId edit persil adalah nomor baris MstPersilGeom. Antrean pemeriksaan tetap
+        // perlu kode agar reviewer tahu persil mana yang dimaksud.
+        var barisTerpakai = items
+            .Where(x => PersilLayerIds.Sumber(x.LayerId) != null && long.TryParse(x.TargetFeatureId, out _))
+            .Select(x => long.Parse(x.TargetFeatureId!))
+            .Distinct()
+            .ToList();
+        Dictionary<long, string> labelBaris;
+        if (barisTerpakai.Count == 0) labelBaris = [];
+        else
+        {
+            var persilRows = await db.MstPersilGeoms.AsNoTracking()
+                .Where(x => barisTerpakai.Contains(x.Id)).ToListAsync(ct);
+            labelBaris = persilRows.ToDictionary(x => (long)x.Id, PersilFeatureLabel);
+        }
+        var targetLabels = new Dictionary<long, string>();
+        foreach (var item in items)
+        {
+            if (PersilLayerIds.Sumber(item.LayerId) == null) continue;
+            if (!long.TryParse(item.TargetFeatureId, out var barisId)) continue;
+            if (labelBaris.TryGetValue(barisId, out var label)) targetLabels[item.Id] = label;
+        }
+        return Ok(new { items, targetLabels });
     }
 
     [HttpGet("{id:long}")]

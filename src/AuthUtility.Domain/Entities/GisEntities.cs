@@ -75,6 +75,12 @@ public class MstPersilGeom
     public decimal? LuasHa { get; set; }
     public string? StatusLahan { get; set; }
     public bool Aktif { get; set; } = true;
+    // Satu KodePersil bisa punya beberapa keping (blok/sub-persil). KodeBlok menandai asalnya,
+    // BlokSeq memastikan tiap keping punya baris sendiri (kolom Kunci + indeks uniknya di DB).
+    public string KodeBlok { get; set; } = "";
+    public int BlokSeq { get; set; }
+    public bool GeomValid { get; set; } = true;
+    public bool PerluDiperbaiki { get; set; }
     public System.Text.Json.JsonElement? GeoJson { get; set; }
     public decimal? BboxWest { get; set; }
     public decimal? BboxSouth { get; set; }

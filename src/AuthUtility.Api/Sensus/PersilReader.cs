@@ -30,10 +30,10 @@ public partial class PersilReader(MyPADDbContext myPad, RSUPPKBDbContext rsuppkb
 
     public static readonly IReadOnlyDictionary<string, Source> Sources = new Dictionary<string, Source>(StringComparer.OrdinalIgnoreCase)
     {
-        ["KLP"] = new("KLP", "Persil Kelapa", "MyPAD", "tblMstPersilKelapa", "KodeSubPersil", true, "KELAPA"),
-        ["TNM_NNS"] = new("TNM_NNS", "Tanaman Nanas", "MyPAD", "tblNNSTrnInventarisTanamanNenas", "Kode", false, "NANAS"),
-        ["LHN_NNS"] = new("LHN_NNS", "Lahan Nanas", "MyPAD", "tblNNSTrnInventarisLahanNenas", "Kode", false, "NANAS"),
-        ["PNN"] = new("PNN", "Persil Kelapa RSUPPKB", "RSUPPKB", "tblMstPersilKelapa", "Kode", false, "KELAPA"),
+        ["KLP"] = new("KLP", "Persil Kelapa", "MyPAD", "tblMstPersilKelapa", "Persil", true, "KELAPA"),
+        ["TNM_NNS"] = new("TNM_NNS", "Tanaman Nanas", "MyPAD", "tblNNSTrnInventarisTanamanNenas", "KodePersil", false, "NANAS"),
+        ["LHN_NNS"] = new("LHN_NNS", "Lahan Nanas", "MyPAD", "tblNNSTrnInventarisLahanNenas", "KodePersil", false, "NANAS"),
+        ["PNN"] = new("PNN", "Persil Kelapa RSUPPKB", "RSUPPKB", "tblMstPersilKelapa", "Persil", false, "KELAPA"),
     };
 
     public static Source? Find(string? key) =>

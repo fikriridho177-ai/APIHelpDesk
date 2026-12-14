@@ -262,6 +262,7 @@ public class GisPersilController(
             {
                 x.Id, x.Sumber, x.KodePersil, x.NamaPersil, x.Komoditas,
                 x.KodeWilayah, x.KodeAfdeling, x.KodeDivisi, x.LuasHa, x.StatusLahan,
+                x.KodeBlok, x.BlokSeq, x.PerluDiperbaiki,
                 x.GeoJson,
             })
             .ToListAsync(ct);
@@ -295,7 +296,11 @@ public class GisPersilController(
             PutText("Komoditas", r.Komoditas);
             PutText("StatusLahan", r.StatusLahan);
             PutText("Sumber", r.Sumber);
+            PutText("KodeBlok", r.KodeBlok);
             merged["Id"] = r.Id.ToString();
+            // Satu KodePersil bisa beberapa baris: id baris + blok dipakai editor untuk memilih keping yang tepat.
+            merged["BlokSeq"] = r.BlokSeq.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            merged["PerluDiperbaiki"] = r.PerluDiperbaiki ? "true" : "false";
             if (r.LuasHa.HasValue)
                 merged["LuasHa"] = r.LuasHa.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
 

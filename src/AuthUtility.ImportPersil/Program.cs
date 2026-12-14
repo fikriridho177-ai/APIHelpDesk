@@ -28,7 +28,7 @@ public class PersilImporter
             Console.WriteLine("       AuthUtility.ImportPersil --db [--yes] [connection-string] [sql-files...]");
             Console.WriteLine("Menghasilkan file SQL INSERT untuk tabel MstPersilGeom.");
             Console.WriteLine("  --no-postgis: generate SQL untuk tabel tanpa PostGIS (GeoJSON jsonb)");
-            Console.WriteLine("Catatan: duplikat kode persil akan dilaporkan tapi tetap diproses (ON CONFLICT DO UPDATE).");
+            Console.WriteLine("Catatan: beberapa blok untuk satu kode persil disimpan sebagai baris terpisah (KodeBlok/BlokSeq), tidak ada yang ditimpa.");
             return;
         }
 
@@ -67,12 +67,16 @@ public class PersilImporter
             var feature = featureCollection[i];
             var result = ProcessFeature(feature, i, sourceFile, sumber);
             if (result.Error != null) errors.Add(result.Error);
-            else if (result.Warning != null) warnings.Add(result.Warning);
-            else if (result.Feature != null) features.Add(result.Feature);
+            // Fitur bercatatan tetap ditulis: peta bisa dipakai untuk memperbaiki kode dan geometri.
+            if (result.Feature != null)
+            {
+                features.Add(result.Feature);
+                if (result.Warning != null) warnings.Add(result.Warning);
+            }
         }
 
         Console.WriteLine();
-        Console.WriteLine($"Fitur valid: {features.Count}");
+        Console.WriteLine($"Fitur ditulis: {features.Count} (dari {featureCollection.Count})");
         if (errors.Count > 0)
         {
             Console.Error.WriteLine($"Error ({errors.Count}):");
@@ -80,25 +84,24 @@ public class PersilImporter
         }
         if (warnings.Count > 0)
         {
-            Console.WriteLine($"Warning ({warnings.Count}):");
-            foreach (var warning in warnings.Take(10)) Console.WriteLine($"  - {warning}");
-            if (warnings.Count > 10) Console.WriteLine($"  ... dan {warnings.Count - 10} lainnya");
+            Console.WriteLine($"Perlu diperbaiki dari peta ({warnings.Count}):");
+            foreach (var warning in warnings.Take(15)) Console.WriteLine($"  - {warning}");
+            if (warnings.Count > 15) Console.WriteLine($"  ... dan {warnings.Count - 15} lainnya");
         }
 
-        // Deteksi duplikat kode persil
-        var duplicates = features
+        AssignBlokSequence(features);
+
+        var persilBerulang = features
             .GroupBy(f => f.KodePersil)
             .Where(g => g.Count() > 1)
             .ToList();
 
-        if (duplicates.Count > 0)
+        if (persilBerulang.Count > 0)
         {
-            Console.Error.WriteLine();
-            Console.Error.WriteLine($"Duplikat kode persil ({duplicates.Count} grup):");
-            foreach (var dup in duplicates)
-            {
-                Console.Error.WriteLine($"  - '{dup.Key}': {dup.Count()}x");
-            }
+            var tambahan = features.Count - features.Select(f => f.KodePersil).Distinct().Count();
+            Console.WriteLine();
+            Console.WriteLine($"Kode persil dengan lebih dari satu blok: {persilBerulang.Count} grup, " +
+                $"{tambahan} baris tambahan disimpan (bukan menimpa).");
         }
 
         // Generate SQL
@@ -108,6 +111,20 @@ public class PersilImporter
         await File.WriteAllTextAsync(outputFile, sql);
         Console.WriteLine($"Selesai. {features.Count} INSERT statements ditulis.");
     }
+
+    // Baris dengan kode, wilayah, divisi dan blok yang sama tetap dapat beberapa keping geometri;
+    // BlokSeq membuatnya berbeda tanpa saling menimpa.
+    private static void AssignBlokSequence(List<PersilFeature> features)
+    {
+        foreach (var group in features.GroupBy(f => Kunci(f.Sumber, f.KodePersil, f.KodeWilayah, f.KodeDivisi, f.KodeBlok)))
+        {
+            var seq = 0;
+            foreach (var feature in group) feature.BlokSeq = seq++;
+        }
+    }
+
+    private static string Kunci(string sumber, string kode, string? wilayah, string? divisi, string blok) =>
+        $"{sumber}|{kode}|{wilayah?.Trim() ?? ""}|{divisi?.Trim() ?? ""}|{blok}|";
 
     private static FeatureResult ProcessFeature(IFeature feature, int index, string sourceFile, string sumber)
     {
@@ -123,66 +140,69 @@ public class PersilImporter
                 }
             }
 
-            var kodePersil = props.GetValueOrDefault("Persil")?.ToString()
-                ?? props.GetValueOrDefault("kodePersil")?.ToString();
+            var catatan = new List<string>();
+            var kodePersil = props.GetValueOrDefault("Persil")?.ToString()?.Trim()
+                ?? props.GetValueOrDefault("kodePersil")?.ToString()?.Trim();
 
             if (string.IsNullOrEmpty(kodePersil))
             {
-                return new FeatureResult { Error = $"Feature #{index}: KodePersil kosong" };
+                // Nomor fitur stabil selama file sumber tidak berubah, sehingga baris ini dapat
+                // dicari dan diberi kode dari peta.
+                kodePersil = $"BELUM-BERKODE-{index:D4}";
+                catatan.Add("KodePersil kosong");
             }
 
             var geom = feature.Geometry;
+            MultiPolygon? multiPolygon = null;
+            var geomValid = false;
 
             if (geom == null || geom.IsEmpty)
             {
-                return new FeatureResult { Error = $"Feature #{index} ({kodePersil}): Geometri kosong" };
+                catatan.Add("Geometri kosong");
+            }
+            else
+            {
+                geomValid = geom.IsValid;
+                if (!geomValid) catatan.Add("Geometri tidak valid (polygon memotong dirinya sendiri)");
+
+                var transformed = TransformIfNeeded(geom, sourceFile);
+                multiPolygon = transformed switch
+                {
+                    MultiPolygon mp => mp,
+                    Polygon p => Wgs84Factory.CreateMultiPolygon(new[] { p }),
+                    _ => null
+                };
+                if (multiPolygon == null) catatan.Add($"Tipe {transformed.GeometryType} tidak didukung, geometri mentah disimpan");
             }
 
-            // Validasi self-intersection
-            if (!geom.IsValid)
-            {
-                return new FeatureResult { Error = $"Feature #{index} ({kodePersil}): Geometri tidak valid" };
-            }
-
-            // Transform CRS jika perlu
-            var transformed = TransformIfNeeded(geom, sourceFile);
-
-            // Konversi ke MultiPolygon
-            var multiPolygon = transformed switch
-            {
-                MultiPolygon mp => mp,
-                Polygon p => Wgs84Factory.CreateMultiPolygon(new[] { p }),
-                _ => null
-            };
-
-            if (multiPolygon == null)
-            {
-                return new FeatureResult { Error = $"Feature #{index} ({kodePersil}): Tipe {transformed.GeometryType} tidak didukung" };
-            }
-
-            // Hitung bounding box
-            var bbox = multiPolygon.EnvelopeInternal;
-            var bboxCoords = new[]
-            {
-                new Coordinate(bbox.MinX, bbox.MinY),
-                new Coordinate(bbox.MaxX, bbox.MinY),
-                new Coordinate(bbox.MaxX, bbox.MaxY),
-                new Coordinate(bbox.MinX, bbox.MaxY),
-                new Coordinate(bbox.MinX, bbox.MinY)
-            };
-            var bboxGeom = Wgs84Factory.CreatePolygon(bboxCoords);
-
-            // Serialize GeoJSON backup
+            var geoJsonSource = multiPolygon ?? geom;
             var geoJsonObj = new
             {
                 type = "Feature",
-                geometry = JsonSerializer.Deserialize<JsonElement>(
-                    new GeoJsonWriter().Write(transformed)),
+                geometry = geoJsonSource is null
+                    ? (object?)null
+                    : JsonSerializer.Deserialize<JsonElement>(new GeoJsonWriter().Write(geoJsonSource)),
                 properties = props
             };
 
+            Polygon? bboxGeom = null;
+            if (multiPolygon != null)
+            {
+                var bbox = multiPolygon.EnvelopeInternal;
+                var bboxCoords = new[]
+                {
+                    new Coordinate(bbox.MinX, bbox.MinY),
+                    new Coordinate(bbox.MaxX, bbox.MinY),
+                    new Coordinate(bbox.MaxX, bbox.MaxY),
+                    new Coordinate(bbox.MinX, bbox.MaxY),
+                    new Coordinate(bbox.MinX, bbox.MinY)
+                };
+                bboxGeom = Wgs84Factory.CreatePolygon(bboxCoords);
+            }
+
             return new FeatureResult
             {
+                Warning = catatan.Count > 0 ? $"Feature #{index} ({kodePersil}): {string.Join(" · ", catatan)}" : null,
                 Feature = new PersilFeature
                 {
                     Sumber = sumber,
@@ -195,12 +215,19 @@ public class PersilImporter
                         ?? props.GetValueOrDefault("KodeWilayah")?.ToString(),
                     KodeAfdeling = props.GetValueOrDefault("KodeAfdeling")?.ToString(),
                     KodeDivisi = props.GetValueOrDefault("Divisi")?.ToString(),
+                    // Satu persil dapat terbagi jadi beberapa blok; inilah pembeda aslinya.
+                    KodeBlok = props.GetValueOrDefault("sub persil")?.ToString()?.Trim()
+                        ?? props.GetValueOrDefault("SubPersil")?.ToString()?.Trim()
+                        ?? props.GetValueOrDefault("KodeBlok")?.ToString()?.Trim()
+                        ?? "",
                     JenisLahan = props.GetValueOrDefault("JenisLahan")?.ToString(),
                     LuasHa = TryParseDecimal(props.GetValueOrDefault("LuasHa")?.ToString()),
                     StatusLahan = props.GetValueOrDefault("StatusLahan")?.ToString(),
                     Aktif = true,
                     Geom = multiPolygon,
                     Bbox = bboxGeom,
+                    GeomValid = geomValid,
+                    PerluDiperbaiki = catatan.Count > 0,
                     GeoJson = JsonSerializer.SerializeToElement(geoJsonObj)
                 }
             };
@@ -344,53 +371,64 @@ public class PersilImporter
         foreach (var feature in features)
         {
             var geoJsonStr = feature.GeoJson.ToString().Replace("'", "''");
+            var bbox = new[] { feature.Geom?.EnvelopeInternal.MinX, feature.Geom?.EnvelopeInternal.MinY,
+                feature.Geom?.EnvelopeInternal.MaxX, feature.Geom?.EnvelopeInternal.MaxY };
 
             if (noPostgis)
             {
                 // No-PostGIS mode: use bbox columns instead of geometry columns
-                var env = feature.Geom.EnvelopeInternal;
-                var west = env.MinX.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                var south = env.MinY.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                var east = env.MaxX.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                var north = env.MaxY.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                var west = NumberText(bbox[0]);
+                var south = NumberText(bbox[1]);
+                var east = NumberText(bbox[2]);
+                var north = NumberText(bbox[3]);
 
                 sql.AppendLine($"INSERT INTO \"MstPersilGeom\" (");
                 sql.AppendLine($"  \"Sumber\", \"KodePersil\", \"PersilId\", \"NamaPersil\", \"Komoditas\",");
-                sql.AppendLine($"  \"KodeWilayah\", \"KodeAfdeling\", \"KodeDivisi\", \"JenisLahan\", \"LuasHa\", \"StatusLahan\", \"Aktif\",");
+                sql.AppendLine($"  \"KodeWilayah\", \"KodeAfdeling\", \"KodeDivisi\", \"KodeBlok\", \"BlokSeq\",");
+                sql.AppendLine($"  \"JenisLahan\", \"LuasHa\", \"StatusLahan\", \"Aktif\", \"GeomValid\", \"PerluDiperbaiki\",");
                 sql.AppendLine($"  \"BboxWest\", \"BboxSouth\", \"BboxEast\", \"BboxNorth\", \"GeoJson\"");
                 sql.AppendLine($") VALUES (");
                 sql.AppendLine($"  '{sumber}', '{EscapeSql(feature.KodePersil)}', {SqlString(feature.PersilId)}, {SqlString(feature.NamaPersil)}, {SqlString(feature.Komoditas)},");
-                sql.AppendLine($"  {SqlString(feature.KodeWilayah)}, {SqlString(feature.KodeAfdeling)}, {SqlString(feature.KodeDivisi)}, {SqlString(feature.JenisLahan)}, {SqlDecimal(feature.LuasHa)}, {SqlString(feature.StatusLahan)}, {feature.Aktif.ToString().ToUpper()},");
+                sql.AppendLine($"  {SqlString(feature.KodeWilayah)}, {SqlString(feature.KodeAfdeling)}, {SqlString(feature.KodeDivisi)}, '{EscapeSql(feature.KodeBlok)}', {feature.BlokSeq},");
+                sql.AppendLine($"  {SqlString(feature.JenisLahan)}, {SqlDecimal(feature.LuasHa)}, {SqlString(feature.StatusLahan)}, {feature.Aktif.ToString().ToUpper()}, {feature.GeomValid.ToString().ToUpper()}, {feature.PerluDiperbaiki.ToString().ToUpper()},");
                 sql.AppendLine($"  {west}, {south}, {east}, {north},");
                 sql.AppendLine($"  '{geoJsonStr}'::jsonb");
-                sql.AppendLine($") ON CONFLICT (\"Sumber\", \"KodePersil\") DO UPDATE SET");
+                sql.AppendLine($") ON CONFLICT (\"Kunci\") DO UPDATE SET");
                 sql.AppendLine($"  \"BboxWest\" = EXCLUDED.\"BboxWest\",");
                 sql.AppendLine($"  \"BboxSouth\" = EXCLUDED.\"BboxSouth\",");
                 sql.AppendLine($"  \"BboxEast\" = EXCLUDED.\"BboxEast\",");
                 sql.AppendLine($"  \"BboxNorth\" = EXCLUDED.\"BboxNorth\",");
                 sql.AppendLine($"  \"GeoJson\" = EXCLUDED.\"GeoJson\",");
+                sql.AppendLine($"  \"Aktif\" = EXCLUDED.\"Aktif\",");
+                sql.AppendLine($"  \"GeomValid\" = EXCLUDED.\"GeomValid\",");
+                sql.AppendLine($"  \"PerluDiperbaiki\" = EXCLUDED.\"PerluDiperbaiki\",");
                 sql.AppendLine($"  \"UpdatedAt\" = NOW();");
             }
             else
             {
                 // PostGIS mode: use geometry columns
-                var geomWkt = feature.Geom.AsText();
-                var bboxWkt = feature.Bbox.AsText();
+                var geomWkt = feature.Geom?.AsText();
+                var bboxWkt = feature.Bbox?.AsText();
 
                 sql.AppendLine($"INSERT INTO \"MstPersilGeom\" (");
                 sql.AppendLine($"  \"Sumber\", \"KodePersil\", \"PersilId\", \"NamaPersil\", \"Komoditas\",");
-                sql.AppendLine($"  \"KodeWilayah\", \"KodeAfdeling\", \"KodeDivisi\", \"JenisLahan\", \"LuasHa\", \"StatusLahan\", \"Aktif\",");
+                sql.AppendLine($"  \"KodeWilayah\", \"KodeAfdeling\", \"KodeDivisi\", \"KodeBlok\", \"BlokSeq\",");
+                sql.AppendLine($"  \"JenisLahan\", \"LuasHa\", \"StatusLahan\", \"Aktif\", \"GeomValid\", \"PerluDiperbaiki\",");
                 sql.AppendLine($"  \"Geom\", \"Bbox\", \"GeoJson\"");
                 sql.AppendLine($") VALUES (");
                 sql.AppendLine($"  '{sumber}', '{EscapeSql(feature.KodePersil)}', {SqlString(feature.PersilId)}, {SqlString(feature.NamaPersil)}, {SqlString(feature.Komoditas)},");
-                sql.AppendLine($"  {SqlString(feature.KodeWilayah)}, {SqlString(feature.KodeAfdeling)}, {SqlString(feature.KodeDivisi)}, {SqlString(feature.JenisLahan)}, {SqlDecimal(feature.LuasHa)}, {SqlString(feature.StatusLahan)}, {feature.Aktif.ToString().ToUpper()},");
-                sql.AppendLine($"  ST_GeomFromText('{EscapeSql(geomWkt)}', 4326),");
-                sql.AppendLine($"  ST_GeomFromText('{EscapeSql(bboxWkt)}', 4326),");
+                sql.AppendLine($"  {SqlString(feature.KodeWilayah)}, {SqlString(feature.KodeAfdeling)}, {SqlString(feature.KodeDivisi)}, '{EscapeSql(feature.KodeBlok)}', {feature.BlokSeq},");
+                sql.AppendLine($"  {SqlString(feature.JenisLahan)}, {SqlDecimal(feature.LuasHa)}, {SqlString(feature.StatusLahan)}, {feature.Aktif.ToString().ToUpper()}, {feature.GeomValid.ToString().ToUpper()}, {feature.PerluDiperbaiki.ToString().ToUpper()},");
+                sql.AppendLine($"  {(geomWkt is null ? "NULL" : $"ST_GeomFromText('{EscapeSql(geomWkt)}', 4326)")},");
+                sql.AppendLine($"  {(bboxWkt is null ? "NULL" : $"ST_GeomFromText('{EscapeSql(bboxWkt)}', 4326)")},");
                 sql.AppendLine($"  '{geoJsonStr}'::jsonb");
-                sql.AppendLine($") ON CONFLICT (\"Sumber\", \"KodePersil\") DO UPDATE SET");
+                sql.AppendLine($") ON CONFLICT (\"Kunci\") DO UPDATE SET");
                 sql.AppendLine($"  \"Geom\" = EXCLUDED.\"Geom\",");
                 sql.AppendLine($"  \"Bbox\" = EXCLUDED.\"Bbox\",");
                 sql.AppendLine($"  \"GeoJson\" = EXCLUDED.\"GeoJson\",");
+                sql.AppendLine($"  \"Aktif\" = EXCLUDED.\"Aktif\",");
+                sql.AppendLine($"  \"GeomValid\" = EXCLUDED.\"GeomValid\",");
+                sql.AppendLine($"  \"PerluDiperbaiki\" = EXCLUDED.\"PerluDiperbaiki\",");
                 sql.AppendLine($"  \"UpdatedAt\" = NOW();");
             }
             sql.AppendLine();
@@ -399,6 +437,10 @@ public class PersilImporter
         sql.AppendLine("COMMIT;");
         return sql.ToString();
     }
+
+    private static string NumberText(double? value) =>
+        value is double v && !double.IsNaN(v) && !double.IsInfinity(v)
+            ? v.ToString(System.Globalization.CultureInfo.InvariantCulture) : "NULL";
 
     private static string EscapeSql(string value) => value.Replace("'", "''");
     private static string? SqlString(string? value) => value == null ? "NULL" : $"'{EscapeSql(value)}'";
@@ -422,11 +464,15 @@ public class PersilFeature
     public string? KodeWilayah { get; init; }
     public string? KodeAfdeling { get; init; }
     public string? KodeDivisi { get; init; }
+    public string KodeBlok { get; init; } = "";
+    public int BlokSeq { get; set; }
     public string? JenisLahan { get; init; }
     public decimal? LuasHa { get; init; }
     public string? StatusLahan { get; init; }
     public bool Aktif { get; init; }
-    public NetTopologySuite.Geometries.MultiPolygon Geom { get; init; } = null!;
-    public NetTopologySuite.Geometries.Polygon Bbox { get; init; } = null!;
+    public bool GeomValid { get; init; } = true;
+    public bool PerluDiperbaiki { get; init; }
+    public NetTopologySuite.Geometries.MultiPolygon? Geom { get; init; }
+    public NetTopologySuite.Geometries.Polygon? Bbox { get; init; }
     public System.Text.Json.JsonElement GeoJson { get; init; }
 }

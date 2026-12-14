@@ -799,9 +799,11 @@ public class AppDbContext : DbContext
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => x.Sumber);
             entity.HasIndex(x => x.KodePersil);
-            entity.HasIndex(x => new { x.Sumber, x.KodePersil }).IsUnique();
+            // Unik pada Kunci (Sumber|KodePersil|Wilayah|Divisi|Blok|BlokSeq) — lihat 2026-12-11_mstpersilgeom-multi-blok.sql.
+            // KodePersil saja tidak unik: satu persil boleh punya beberapa blok.
             entity.Property(x => x.Sumber).HasMaxLength(50).IsRequired();
             entity.Property(x => x.KodePersil).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.KodeBlok).HasMaxLength(50).IsRequired();
             entity.Property(x => x.PersilId).HasMaxLength(100);
             entity.Property(x => x.NamaPersil).HasMaxLength(200);
             entity.Property(x => x.Komoditas).HasMaxLength(100);
