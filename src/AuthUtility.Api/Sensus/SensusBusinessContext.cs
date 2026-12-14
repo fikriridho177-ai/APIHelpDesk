@@ -4,17 +4,27 @@ using AuthUtility.Domain.Entities;
 
 namespace AuthUtility.Api.Sensus;
 
-public record SensusPersilContext(string? StatusLahan,string? FaseTanaman,decimal? LuasHa,int? JumlahPokokPersil,string? BulanTanam);
+public record SensusPersilContext(string? StatusLahan,string? FaseTanaman,decimal? LuasHa,int? JumlahPokokPersil,string? BulanTanam,int? JumlahJalur,int? PohonMatiPetir,int? PohonMatiHpt,int? PohonMatiLain,string? Pengendalian,string? MusuhAlami,string? Cuaca);
 
 public static class SensusBusinessContext
 {
+    private static readonly IReadOnlyDictionary<string, string[]> LandCodes = new Dictionary<string, string[]>
+    {
+        ["ORGANIK"] = ["ORGANIK", "O", "ORG", "ORGANIC"],
+        ["NON_ORGANIK"] = ["NON_ORGANIK", "N", "NON", "NON_ORG", "NONORG", "NONORGANIK", "NON_ORGANIC"],
+        ["RAA"] = ["RAA", "R", "RA", "RNA", "RAINFOREST_ALLIANCE"],
+    };
+
+    public static string[] LandAliases(string normalized) =>
+        LandCodes.TryGetValue(normalized, out var aliases) ? aliases : [normalized];
+
     public static string? NormalizeLand(string? value)
     {
-        if(string.IsNullOrWhiteSpace(value))return null;
-        var key=value.Trim().ToUpperInvariant().Replace('-','_').Replace(' ','_');
-        return key switch {"O" or "ORG" or "ORGANIC" or "ORGANIK"=>"ORGANIK",
-            "N" or "NON_ORG" or "NONORGANIK" or "NON_ORGANIC" or "NON_ORGANIK"=>"NON_ORGANIK",
-            "R" or "RA" or "RAA" or "RAINFOREST_ALLIANCE"=>"RAA",_=>key};
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var key = value.Trim().ToUpperInvariant().Replace('-', '_').Replace(' ', '_');
+        foreach (var (status, aliases) in LandCodes)
+            if (aliases.Contains(key)) return status;
+        return key;
     }
 
     public static SensusPersilContext FromPersil(IReadOnlyDictionary<string,object?> source)
@@ -22,23 +32,42 @@ public static class SensusBusinessContext
         var row=new Dictionary<string,object?>(source,StringComparer.OrdinalIgnoreCase);
         object? Raw(params string[] keys)=>keys.Select(k=>row.GetValueOrDefault(k)).FirstOrDefault(v=>v!=null && v!=DBNull.Value && !string.IsNullOrWhiteSpace(Convert.ToString(v,CultureInfo.InvariantCulture)));
         string? Text(params string[] keys)=>Convert.ToString(Raw(keys),CultureInfo.InvariantCulture)?.Trim() is {Length:>0} s?s:null;
+        decimal? ParseNumber(object? raw) =>
+            decimal.TryParse(Convert.ToString(raw,CultureInfo.InvariantCulture)?.Replace(',','.'),NumberStyles.Float,CultureInfo.InvariantCulture,out var n)&&n>=0?n:null;
         decimal? Number(params string[] keys)
         {
-            var raw=Raw(keys);if(raw==null)return null;
-            return decimal.TryParse(Convert.ToString(raw,CultureInfo.InvariantCulture)?.Replace(',','.'),NumberStyles.Float,CultureInfo.InvariantCulture,out var n)&&n>=0?n:null;
+            foreach (var key in keys)
+                if (ParseNumber(row.GetValueOrDefault(key)) is { } number)
+                    return number;
+            return null;
         }
+
+        var areaColumns = new[] { "LuasHa", "Luas", "LuasNetto", "LuasTanam", "LuasLahanKelapa", "HA", "LuasLahan" };
+        var areas = areaColumns.Select(key => ParseNumber(row.GetValueOrDefault(key))).ToArray();
+        var luasHa = areas.FirstOrDefault(area => area > 0) ?? areas.FirstOrDefault(area => area.HasValue);
         var status=NormalizeLand(Text("StatusLahan","JenisLahan","StatusOrganik","OrganicStatus","KodeStatusLahan"));
         if(status==null && Raw("IsOrganic","IsOrganik","Organik") is { } organic)
         {
             var s=Convert.ToString(organic,CultureInfo.InvariantCulture)?.ToLowerInvariant();
             status=s is "true" or "1" or "ya"?"ORGANIK":s is "false" or "0" or "tidak"?"NON_ORGANIK":NormalizeLand(s);
         }
-        var phase=Text("FaseTanaman","StatusTanaman","TM_TBM","StatusTM")?.ToUpperInvariant();
+        var phase=Text("FaseTanaman","StatusTanaman","TM_TBM","StatusTM","Tanaman")?.ToUpperInvariant();
         if(phase is not ("TM" or "TBM"))phase=null;
         var population=Number("JumlahPokok","JumlahPohon","Populasi","JlhPohon","JmlPohon","JumlahPohonKelapa","JumlahTanaman","SisaTanaman");
         var rawPlant=Raw("BulanTanam","TanggalTanam","TglTanam","BlnTanam","TglTanamKelapa");
         var planting=rawPlant is DateTime date?date.ToString("yyyy-MM"):Convert.ToString(rawPlant,CultureInfo.InvariantCulture)?.Trim();
-        return new(status,phase,Number("LuasHa","Luas","LuasNetto","LuasTanam","LuasLahanKelapa","HA","LuasLahan"),population is >=0 and <=int.MaxValue && population==decimal.Truncate(population.Value)?(int)population.Value:null,planting);
+        var jalur=Number("Jumlah_Jalur","JumlahJalur","Jalur");
+        var matiPetir=Number("PohonMatiPetir","MatiPetir","PohonMatiPetir","JumlahMatiPetir");
+        var matiHpt=Number("PohonMatiHPT","PohonMatiHpt","MatiHPT","MatiHpt","JumlahMatiHPT");
+        var matiLain=Number("PohonMatiLain","MatiLain","PohonMatiLainnya","JumlahMatiLain");
+        var pengendalian=Text("Pengendalian","PengendalianDilakukan","TindakanPengendalian","ControlAction");
+        var musuhAlami=Text("MusuhAlami","NaturalEnemy","MusuhAlamiDitemukan");
+        var cuaca=Text("Cuaca","WeatherCondition","KondisiCuaca");
+        return new(status,phase,luasHa,population is >=0 and <=int.MaxValue && population==decimal.Truncate(population.Value)?(int)population.Value:null,planting,jalur is >=0 and <=int.MaxValue && jalur==decimal.Truncate(jalur.Value)?(int)jalur.Value:null,
+            matiPetir is >=0 and <=int.MaxValue && matiPetir==decimal.Truncate(matiPetir.Value)?(int)matiPetir.Value:null,
+            matiHpt is >=0 and <=int.MaxValue && matiHpt==decimal.Truncate(matiHpt.Value)?(int)matiHpt.Value:null,
+            matiLain is >=0 and <=int.MaxValue && matiLain==decimal.Truncate(matiLain.Value)?(int)matiLain.Value:null,
+            pengendalian,musuhAlami,cuaca);
     }
 
     public static string Form(SnsBusinessInput? input,SnsHeader? existing=null)=>(input?.JenisForm??existing?.JenisForm??"FORM1").Trim().ToUpperInvariant();
@@ -57,20 +86,35 @@ public static class SensusBusinessContext
     public static void Apply(SnsHeader header,SnsBusinessInput? input,SensusPersilContext? master)
     {
         header.JenisForm=Form(input,header);
-        if(master?.StatusLahan!=null){header.StatusLahan=master.StatusLahan;header.StatusLahanSumber="PERSIL";}
-        else if(input!=null){header.StatusLahan=NormalizeLand(input.StatusLahan);header.StatusLahanSumber=header.StatusLahan==null?null:"MANUAL";}
-        header.FaseTanaman=master?.FaseTanaman??(input==null?header.FaseTanaman:input.FaseTanaman?.Trim().ToUpperInvariant());
-        header.LuasHa=master?.LuasHa??(input==null?header.LuasHa:input.LuasHa);
-        header.JumlahPokokPersil=master?.JumlahPokokPersil??(input==null?header.JumlahPokokPersil:input.JumlahPokokPersil);
-        header.BulanTanam=master?.BulanTanam??(input==null?header.BulanTanam:input.BulanTanam?.Trim());
-        if(input==null)return; // Existing Android clients may omit the new optional context entirely.
-        header.JumlahJalur=input.JumlahJalur;
-        header.PohonMatiPetir=input.PohonMatiPetir;
-        header.PohonMatiHpt=input.PohonMatiHpt;
-        header.PohonMatiLain=input.PohonMatiLain;
-        header.Pengendalian=input.Pengendalian?.Trim();
-        header.MusuhAlami=input.MusuhAlami?.Trim();
-        header.Cuaca=input.Cuaca?.Trim();
+        var enteredLand = NormalizeLand(input?.StatusLahan);
+        var masterLand = NormalizeLand(master?.StatusLahan);
+        if (enteredLand != null)
+        {
+            header.StatusLahan = enteredLand;
+            header.StatusLahanSumber = enteredLand == masterLand ? "PERSIL" : "MANUAL";
+        }
+        else if (masterLand != null && (input != null || string.IsNullOrWhiteSpace(header.StatusLahan)))
+        {
+            header.StatusLahan = masterLand;
+            header.StatusLahanSumber = "PERSIL";
+        }
+        else if (input != null)
+        {
+            header.StatusLahan = null;
+            header.StatusLahanSumber = null;
+        }
+
+        header.FaseTanaman = input?.FaseTanaman?.Trim().ToUpperInvariant() ?? (input == null ? header.FaseTanaman ?? master?.FaseTanaman : master?.FaseTanaman);
+        header.LuasHa = input?.LuasHa ?? (input == null ? header.LuasHa ?? master?.LuasHa : master?.LuasHa);
+        header.JumlahPokokPersil = input?.JumlahPokokPersil ?? (input == null ? header.JumlahPokokPersil ?? master?.JumlahPokokPersil : master?.JumlahPokokPersil);
+        header.BulanTanam = input?.BulanTanam?.Trim() ?? (input == null ? header.BulanTanam ?? master?.BulanTanam : master?.BulanTanam);
+        header.JumlahJalur=input==null?header.JumlahJalur??master?.JumlahJalur:input.JumlahJalur;
+        header.PohonMatiPetir=input==null?header.PohonMatiPetir??master?.PohonMatiPetir:input.PohonMatiPetir;
+        header.PohonMatiHpt=input==null?header.PohonMatiHpt??master?.PohonMatiHpt:input.PohonMatiHpt;
+        header.PohonMatiLain=input==null?header.PohonMatiLain??master?.PohonMatiLain:input.PohonMatiLain;
+        header.Pengendalian=input==null?header.Pengendalian??master?.Pengendalian:input.Pengendalian?.Trim();
+        header.MusuhAlami=input==null?header.MusuhAlami??master?.MusuhAlami:input.MusuhAlami?.Trim();
+        header.Cuaca=input==null?header.Cuaca??master?.Cuaca:input.Cuaca?.Trim();
     }
 
     public static SnsBusinessContextDto Dto(SnsHeader h)=>new(h.JenisForm,h.StatusLahan,h.StatusLahanSumber,h.FaseTanaman,h.LuasHa,h.JumlahPokokPersil,h.BulanTanam,h.JumlahJalur,
