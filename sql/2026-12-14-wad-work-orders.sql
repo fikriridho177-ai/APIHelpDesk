@@ -8,8 +8,8 @@
 --   Work order hanya mengorkestrasi pekerjaan (siapa, apa, kapan, status).
 --   Nilai lapangan tetap pada tabel operasional yang sudah ada
 --   (TrnWadReport, MstWadBangunanAir, TrnWadSubsiden, TrnWadSipon,
---   TrnWadLahanTergenang) dan ditunjuk lewat "ResultType"/"ResultId",
---   sehingga tidak ada duplikasi data.
+--   TrnWadLahanTergenang, TrnWadOverflowLog) dan ditunjuk lewat
+--   "ResultType"/"ResultId", sehingga tidak ada duplikasi data.
 --
 -- Sifat skrip: idempotent, aman dijalankan ulang. Kalau tabel sudah ada tapi
 -- kolomnya tidak lengkap (skema parsial dari percobaan sebelumnya), skrip
@@ -132,7 +132,7 @@ BEGIN
             ('CK_TrnWadWorkOrder_WorkType',
              '"WorkType" IN (''TMAT_TMAK'',''CURAH_HUJAN'',''BANGUNAN_AIR'',''SUBSIDEN'',''SIPON'',''LAHAN_TERGENANG'',''LAINNYA'')'),
             ('CK_TrnWadWorkOrder_ResultType',
-             '"ResultType" IS NULL OR "ResultType" IN (''REPORT'',''BANGUNAN'',''SUBSIDEN'',''SIPON'',''GENANGAN'')'),
+             '"ResultType" IS NULL OR "ResultType" IN (''REPORT'',''BANGUNAN'',''SUBSIDEN'',''SIPON'',''GENANGAN'',''OVERFLOW'')'),
             -- PERLU_REVISI tanpa alasan membuat petugas tidak tahu apa yang harus
             -- diperbaiki, jadi alasan wajib di level database, bukan hanya API.
             ('CK_TrnWadWorkOrder_ReturnReason',
@@ -142,13 +142,13 @@ BEGIN
               OR ("ResultType" IS NOT NULL AND "ResultId" IS NOT NULL)')
         ) AS t(conname, predicate)
     LOOP
-        IF NOT EXISTS (
-            SELECT 1 FROM pg_constraint
-            WHERE connamespace = 'public'::regnamespace AND conname = c.conname
-        ) THEN
-            EXECUTE format('ALTER TABLE public.%I ADD CONSTRAINT %I CHECK (%s)',
-                           'TrnWadWorkOrder', c.conname, c.predicate);
-        END IF;
+        -- Drop lalu tambah ulang: kalau daftar katalog di C# bertambah (mis.
+        -- ResultType OVERFLOW), skrip yang dijalankan ulang benar-benar
+        -- menyamakan constraint, bukan diam-diam mempertahankan daftar lama.
+        EXECUTE format('ALTER TABLE public.%I DROP CONSTRAINT IF EXISTS %I',
+                       'TrnWadWorkOrder', c.conname);
+        EXECUTE format('ALTER TABLE public.%I ADD CONSTRAINT %I CHECK (%s)',
+                       'TrnWadWorkOrder', c.conname, c.predicate);
     END LOOP;
 END $$;
 

@@ -299,19 +299,78 @@ public class WadWorkOrderControllerTests
     {
         await using var db = Database();
         var id = await Seed(db, Order(1, WadWorkOrderStatus.InProgress), Person(Officer, "Budi"));
+        db.WadOverflowLogs.Add(new WadOverflowLog
+        {
+            Id = 501, KodeAset = "BA-001", Minggu = "2026-W50", TanggalLog = Today, StatusOperasi = "Buka",
+        });
+        await db.SaveChangesAsync();
         var requestId = Guid.NewGuid();
         var controller = Controller(db, Officer);
 
         var first = Dto<WadWorkOrderDto>(await controller.Submit(id,
-            new WadWorkOrderSubmitInput(requestId, WadWorkOrderResultType.Subsidence, 501, "terkirim", 0), default));
+            new WadWorkOrderSubmitInput(requestId, WadWorkOrderResultType.OverflowLog, 501, "terkirim", 0), default));
         var second = Dto<WadWorkOrderDto>(await controller.Submit(id,
-            new WadWorkOrderSubmitInput(requestId, WadWorkOrderResultType.Subsidence, 501, "terkirim", 0), default));
+            new WadWorkOrderSubmitInput(requestId, WadWorkOrderResultType.OverflowLog, 501, "terkirim", 0), default));
 
         Assert.Equal(WadWorkOrderStatus.WaitingVerification, first.Status);
         Assert.Equal(first.Status, second.Status);
+        Assert.Equal(WadWorkOrderResultType.OverflowLog, second.ResultType);
         Assert.Equal(501, second.ResultId);
         Assert.Single(await db.WadWorkOrderHistories
             .Where(x => x.ToStatus == WadWorkOrderStatus.WaitingVerification).ToListAsync());
+    }
+
+    [Fact]
+    public async Task Submit_HasilMerujukBarisTidakAda_DitolakTanpaTransisi()
+    {
+        await using var db = Database();
+        var id = await Seed(db, Order(1, WadWorkOrderStatus.InProgress), Person(Officer, "Budi"));
+
+        var result = await Controller(db, Officer).Submit(id,
+            new WadWorkOrderSubmitInput(Guid.NewGuid(), WadWorkOrderResultType.Syphon, 9001, null, 0), default);
+
+        Assert.IsType<BadRequestObjectResult>(result);
+        Assert.Contains("hasil", Message(result), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(WadWorkOrderStatus.InProgress, (await db.WadWorkOrders.SingleAsync()).Status);
+        Assert.Empty(await db.WadWorkOrderHistories.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Submit_HasilSalahTabel_Ditolak()
+    {
+        await using var db = Database();
+        var id = await Seed(db, Order(1, WadWorkOrderStatus.InProgress), Person(Officer, "Budi"));
+        db.WadFloodedLandObservations.Add(new WadFloodedLandObservation
+        {
+            Id = 700, Persil = "P-100", Tanggal = Today, Kondisi = "T",
+        });
+        await db.SaveChangesAsync();
+
+        var result = await Controller(db, Officer).Submit(id,
+            new WadWorkOrderSubmitInput(Guid.NewGuid(), WadWorkOrderResultType.Syphon, 700, null, 0), default);
+
+        Assert.IsType<BadRequestObjectResult>(result);
+        Assert.Equal(WadWorkOrderStatus.InProgress, (await db.WadWorkOrders.SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task Submit_HasilPaten_MenautkanTabelOperasional()
+    {
+        await using var db = Database();
+        var id = await Seed(db, Order(1, WadWorkOrderStatus.InProgress, lat: -2.74m, lng: 104.23m),
+            Person(Officer, "Budi"));
+        db.WadSiponInspections.Add(new WadSiponInspection
+        {
+            Id = 812, Persil = "P-100", Tanggal = Today, Kondisi = "B", TmaInletCm = 12m, CreatedBy = "Budi",
+        });
+        await db.SaveChangesAsync();
+
+        var submitted = Dto<WadWorkOrderDto>(await Controller(db, Officer).Submit(id,
+            new WadWorkOrderSubmitInput(Guid.NewGuid(), WadWorkOrderResultType.Syphon, 812, "sifon normal", 0), default));
+
+        Assert.Equal(WadWorkOrderStatus.WaitingVerification, submitted.Status);
+        Assert.Equal(WadWorkOrderResultType.Syphon, submitted.ResultType);
+        Assert.Equal(812, submitted.ResultId);
     }
 
     [Fact]

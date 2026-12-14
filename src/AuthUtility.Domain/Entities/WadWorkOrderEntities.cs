@@ -61,7 +61,12 @@ public static class WadWorkOrderResultType
     public const string Syphon = "SIPON";
     public const string FloodedLand = "GENANGAN";
 
-    public static readonly string[] All = { Report, Building, Subsidence, Syphon, FloodedLand };
+    // TrnWadOverflowLog: catatan mingguan pintu/bangunan air dari halaman
+    // Pengamatan Air, tabel hasil yang paling sering ditunjuk pekerjaan lapangan.
+    public const string OverflowLog = "OVERFLOW";
+
+    public static readonly string[] All =
+        { Report, Building, Subsidence, Syphon, FloodedLand, OverflowLog };
 
     public static bool IsValid(string? resultType) =>
         resultType != null && All.Contains(resultType);

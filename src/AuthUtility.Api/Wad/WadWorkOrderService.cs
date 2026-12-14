@@ -319,6 +319,11 @@ public static class WadWorkOrderService
             return WadWorkOrderOutcome.Conflict(
                 $"Pekerjaan berstatus {order.Status} belum dapat dikirim untuk verifikasi.");
 
+        // Verifikator membuka catatan dari tautan hasil, jadi nomor yang dikirim
+        // petugas harus benar-benar ada pada tabel operasional yang ditunjuk.
+        var resultError = await ResultErrorAsync(db, input.ResultType, input.ResultId, ct);
+        if (resultError != null) return WadWorkOrderOutcome.BadRequest(resultError);
+
         var note = Trimmed(input.Note, WadWorkOrderRules.MaxNoteLength);
         var error = Transition(order, WadWorkOrderStatus.WaitingVerification, actor,
             note ?? "Catatan lapangan dikirim untuk verifikasi");
@@ -507,6 +512,27 @@ public static class WadWorkOrderService
         return await db.WadObjects.AnyAsync(x => x.Id == id, ct)
             ? null
             : "Objek laporan tidak ditemukan.";
+    }
+
+    // ResultType memilih tabel, ResultId memilih barisnya. Tanpa pemeriksaan ini
+    // pekerjaan bisa terkunci menunggu verifikasi di atas tautan hasil yang mati.
+    private static async Task<string?> ResultErrorAsync(
+        AppDbContext db, string? resultType, long? resultId, CancellationToken ct)
+    {
+        if (resultType is null || resultId is not { } id) return null;
+
+        var exists = resultType switch
+        {
+            WadWorkOrderResultType.Report => await db.WadReports.AnyAsync(x => x.Id == id, ct),
+            WadWorkOrderResultType.Building => await db.WadBuildings.AnyAsync(x => x.Id == id, ct),
+            WadWorkOrderResultType.Subsidence => await db.WadSubsidenObservations.AnyAsync(x => x.Id == id, ct),
+            WadWorkOrderResultType.Syphon => await db.WadSiponInspections.AnyAsync(x => x.Id == id, ct),
+            WadWorkOrderResultType.FloodedLand => await db.WadFloodedLandObservations.AnyAsync(x => x.Id == id, ct),
+            WadWorkOrderResultType.OverflowLog => await db.WadOverflowLogs.AnyAsync(x => x.Id == id, ct),
+            _ => false,
+        };
+
+        return exists ? null : "Hasil pencatatan yang ditunjuk tidak ditemukan pada tabel operasional.";
     }
 
     private static async Task<(UtlUser? Value, string? Error)> ResolveUserAsync(
