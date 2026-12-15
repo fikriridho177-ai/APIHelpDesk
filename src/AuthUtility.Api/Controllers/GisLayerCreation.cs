@@ -59,8 +59,10 @@ public partial class GisEditController
         try
         {
             var old = ParseOrText(row.Properties) is JsonElement element ? element : (JsonElement?)null;
+            var format = old is { } previous && previous.TryGetProperty("format", out var storedFormat) &&
+                storedFormat.ValueKind == JsonValueKind.String ? storedFormat.GetString() : null;
             var geometryType = input.GeometryType;
-            var epsg = input.Epsg ?? (old.HasValue ? old.Value.GetProperty("epsg").GetInt32() : null);
+            var epsg = input.Epsg ?? TryInt(old, "epsg");
             object? metrics = null, raster = null;
             if (layerType == "RASTER")
             {
@@ -72,11 +74,12 @@ public partial class GisEditController
                     row.RasterPreview = result.Preview;
                     raster = result.Metadata;
                     epsg = JsonSerializer.SerializeToElement(raster, LayerJson).GetProperty("epsg").GetInt32();
+                    format = "tiff";
                 }
-                else if (old is { } existing && row.RasterFile != null)
+                else if (old is { } existing && row.RasterFile != null && existing.TryGetProperty("raster", out var storedRaster))
                 {
-                    raster = existing.GetProperty("raster");
-                    epsg = existing.GetProperty("epsg").GetInt32();
+                    raster = storedRaster;
+                    epsg = TryInt(existing, "epsg");
                 }
                 else throw new InvalidDataException("File TIFF wajib diisi.");
             }
@@ -85,11 +88,27 @@ public partial class GisEditController
                 JsonElement geometry;
                 if (input.File != null)
                 {
-                    var result = await new GisLayerFiles(configuration).ReadShapeAsync(input.File, input.Epsg, ct);
-                    geometry = result.Geometry;
-                    epsg = result.Epsg;
-                    geometryType = geometry.GetProperty("features")[0].GetProperty("geometry").GetProperty("type")
-                        .GetString()?.Replace("Multi", "", StringComparison.Ordinal);
+                    var files = new GisLayerFiles(configuration);
+                    if (Path.GetExtension(input.File.FileName).ToLowerInvariant() is ".geojson" or ".json")
+                    {
+                        var result = await files.ReadGeoJsonAsync(input.File, input.Epsg, ct);
+                        geometry = result.Geometry;
+                        epsg = result.Epsg;
+                        format = "geojson";
+                    }
+                    else
+                    {
+                        var result = await files.ReadShapeAsync(input.File, input.Epsg, ct);
+                        geometry = result.Geometry;
+                        epsg = result.Epsg;
+                        format = "shp";
+                    }
+                    var sample = geometry.GetProperty("features").EnumerateArray()
+                        .Select(feature => feature.TryGetProperty("geometry", out var node) && node.ValueKind == JsonValueKind.Object
+                            ? node : (JsonElement?)null)
+                        .FirstOrDefault(x => x is not null)
+                        ?? throw new InvalidDataException("File GeoJSON tidak memiliki geometri vektor.");
+                    geometryType = sample.GetProperty("type").GetString()?.Replace("Multi", "", StringComparison.Ordinal);
                 }
                 else if (!string.IsNullOrWhiteSpace(input.Geometry))
                 {
@@ -99,12 +118,13 @@ public partial class GisEditController
                         geometry.GetProperty("type").GetString() != geometryType || input.Epsg is not (null or 4326))
                         throw new InvalidDataException("Gambar peta harus berupa Point, Line, atau Polygon dalam EPSG:4326.");
                     epsg = 4326;
+                    format = "draw";
                 }
                 else if (old is { } existing && ParseOrText(row.FeatureGeojson) is JsonElement stored)
                 {
                     geometry = stored;
-                    geometryType = existing.GetProperty("geometryType").GetString();
-                    epsg = existing.GetProperty("epsg").GetInt32();
+                    geometryType = TryString(existing, "geometryType");
+                    epsg = TryInt(existing, "epsg");
                 }
                 else throw new InvalidDataException("Gambar geometri di peta atau unggah shapefile.");
                 if (geometryType is not ("Point" or "LineString" or "Polygon"))
@@ -122,7 +142,7 @@ public partial class GisEditController
             {
                 code = TrimOr(input.Code, 100), category = TrimOr(input.Category, 100),
                 region = TrimOr(input.Region, 100), parcel = TrimOr(input.Parcel, 100),
-                description = TrimOr(input.Description, 2000), epsg, geometryType, metrics, raster,
+                description = TrimOr(input.Description, 2000), epsg, geometryType, format, metrics, raster,
             }, LayerJson);
         }
         catch (InvalidOperationException e) when (e.Message.StartsWith("GDAL", StringComparison.Ordinal))
@@ -205,6 +225,14 @@ public partial class GisEditController
         }
         return NotFound();
     }
+
+    private static int? TryInt(JsonElement? node, string name) =>
+        node is { } element && element.TryGetProperty(name, out var value) &&
+        value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) ? number : null;
+
+    private static string? TryString(JsonElement? node, string name) =>
+        node is { } element && element.TryGetProperty(name, out var value) &&
+        value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     private static Dictionary<string, JsonElement> VectorAttributes(string? json)
     {

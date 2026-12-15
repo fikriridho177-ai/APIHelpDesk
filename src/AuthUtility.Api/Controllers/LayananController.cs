@@ -132,14 +132,16 @@ public partial class LayananController(AppDbContext db) : ControllerBase
         return Ok(await BuildDetail(request, access));
     }
 
-    // Data akun login untuk mengisi awal bagian pemohon di form pengajuan.
+    // Isi awal pemohon dari view HelpDesk vwUtlUser, dibatasi ke akun login.
     [HttpGet("requester-profile")]
     public async Task<IActionResult> GetRequesterProfile()
     {
-        var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(x => x.Id == CurrentUserId);
+        var user = await db.RequesterUserProfiles.AsNoTracking()
+            .FirstOrDefaultAsync(x => x.Id == CurrentUserId && x.Active);
         if (user == null) return Forbid();
 
-        return Ok(new LynRequesterProfileDto(user.Name, user.Email, user.Phone, user.DeptId, user.CompanyId));
+        return Ok(new LynRequesterProfileDto(user.Name ?? "", user.Email ?? "", user.Phone,
+            user.DeptId, user.CompanyId, user.Department));
     }
 
     [HttpPost("requests")]

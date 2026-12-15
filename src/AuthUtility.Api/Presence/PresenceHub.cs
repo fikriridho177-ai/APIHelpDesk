@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using AuthUtility.Infrastructure.Data;
+using AuthUtility.Application.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
@@ -13,21 +14,26 @@ public record OnlineUserDto(int Id, string UserId, string Name, string? Group);
 //
 // Event yang dikirim ke client:
 //   OnlineUsers(users) - daftar lengkap user online; dikirim ke koneksi yang baru terhubung,
-//                        dan ke semua client setiap ada user yang masuk / keluar.
+//                        hanya kepada client dengan hak View dan Read ONLINE_USERS.
 [Authorize]
-public class PresenceHub(AppDbContext db, AppPresenceTracker presence) : Hub
+public class PresenceHub(AppDbContext db, AppPresenceTracker presence, IPermissionService permissions) : Hub
 {
+    private const string ViewersGroup = "online-users-viewers";
     private int CurrentUserId => int.Parse(Context.User!.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
     public override async Task OnConnectedAsync()
     {
+        var permission = await permissions.GetPermissionsAsync(Context.User!, PresenceMenuSetup.MenuCode);
+        var canView = permission is { CanView: true, CanRead: true };
+        if (canView)
+            await Groups.AddToGroupAsync(Context.ConnectionId, ViewersGroup);
+
         var changed = presence.Connect(CurrentUserId, Context.ConnectionId);
-        var users = await GetOnlineUsers();
 
         if (changed)
-            await Clients.All.SendAsync("OnlineUsers", users);
-        else
-            await Clients.Caller.SendAsync("OnlineUsers", users); // tab kedua: daftar tidak berubah
+            await Clients.Group(ViewersGroup).SendAsync("OnlineUsers", await GetOnlineUsers());
+        else if (canView)
+            await Clients.Caller.SendAsync("OnlineUsers", await GetOnlineUsers()); // tab kedua: daftar tidak berubah
 
         await base.OnConnectedAsync();
     }
@@ -35,7 +41,7 @@ public class PresenceHub(AppDbContext db, AppPresenceTracker presence) : Hub
     public override async Task OnDisconnectedAsync(Exception? exception)
     {
         if (presence.Disconnect(CurrentUserId, Context.ConnectionId))
-            await Clients.All.SendAsync("OnlineUsers", await GetOnlineUsers());
+            await Clients.Group(ViewersGroup).SendAsync("OnlineUsers", await GetOnlineUsers());
 
         await base.OnDisconnectedAsync(exception);
     }

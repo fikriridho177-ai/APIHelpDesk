@@ -15,6 +15,60 @@ namespace AuthUtility.Tests;
 
 public class SensusBusinessTests
 {
+[Theory]
+    [InlineData("0,00")]
+    [InlineData("-")]
+    public void PersilAreaUsesLuasLahanWhenEarlierColumnHasNoUsableArea(string earlierArea)
+    {
+        var context = SensusBusinessContext.FromPersil(new Dictionary<string, object?>
+        {
+            ["LuasHa"] = earlierArea,
+            ["LuasLahan"] = "3,75",
+        });
+
+        Assert.Equal(3.75m, context.LuasHa);
+    }
+
+
+    [Theory]
+    [InlineData(" O ", "ORGANIK")]
+    [InlineData("non-organik", "NON_ORGANIK")]
+    [InlineData("R", "RAA")]
+    [InlineData("RNA", "RAA")]
+    [InlineData(" ", "BELUM_DIKETAHUI")]
+    public async Task BusinessReportFiltersLegacyLandCodes(string stored, string filterStatus)
+    {
+        await using var db = Db();
+        db.Groups.Add(new UtlGroup { Id = 1, Code = "PETUGAS", Name = "Petugas" });
+        db.Users.Add(new UtlUser { Id = 1, UserId = "petugas", Name = "Petugas", PasswordHash = "test", GroupId = 1 });
+        db.SnsHeaders.Add(Header(land: stored));
+        await db.SaveChangesAsync();
+        var filter = Filter();
+        filter.StatusLahan = filterStatus;
+
+        var report = await SensusBusinessReportQuery.ReadAsync(db, filter);
+
+        Assert.NotNull(report);
+        Assert.Equal(filterStatus, Assert.Single(report.Observations).StatusLahan);
+    }
+
+    [Fact]
+    public void BusinessContextKeepsEnteredObservationsWhenMasterHasDefaults()
+    {
+        var master = SensusBusinessContext.FromPersil(new Dictionary<string, object?>
+        {
+            ["JumlahJalur"] = 10,
+            ["PohonMatiHPT"] = 9,
+            ["Cuaca"] = "Cerah",
+        });
+        var header = Header();
+        SensusBusinessContext.Apply(header, new() { JumlahJalur = 3, PohonMatiHpt = 0, Cuaca = "Hujan" }, master);
+
+        Assert.Equal(3, header.JumlahJalur);
+        Assert.Equal(0, header.PohonMatiHpt);
+        Assert.Equal("Hujan", header.Cuaca);
+    }
+
     private static AppDbContext Db()=>new(new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
     private static SnsHptRule Rule(string parameter="PERSEN_TERSERANG",string op=">=",decimal threshold=5)=>new(){Id=1,ParameterCode=parameter,Operator=op,ThresholdValue=threshold,Message="Lakukan tindakan dari master.",ElseMessage="Monitoring dari master.",Active=true};
     private static SnsHeader Header(long id=1,int kind=1,int attacked=5,int samples=100,string land="ORGANIK",string status="APPROVED")=>new(){Id=id,JenisId=kind,Status=status,JenisForm="FORM1",StatusLahan=land,PersilSumber="KLP",PersilId="123",PersilKode="P-123",KodeWilayah="W-BARU",KodeAfdeling="A",TanggalSensus=new(2026,11,10),JumlahPokokSampel=samples,JumlahPokokTerserang=attacked,
@@ -60,11 +114,17 @@ public class SensusBusinessTests
         db.SnsJenis.AddRange(legacy,added);await db.SaveChangesAsync();await SensusBusinessSetup.SeedAsync(db);Assert.Equal(2,legacy.Rules.Count);Assert.Empty(added.Rules);
     }
     [Fact]
-    public void PersilStatusOverridesClientAndUnknownLandIsNeverAssumedNonOrganic()
+    public void EnteredStatusAndAreaOverridePersilDefaults()
     {
         var source=new Dictionary<string,object?>{{"StatusLahan","O"},{"Populasi",1250},{"LuasHa",12.5m},{"StatusTanaman","TM"}};
         var metadata=SensusBusinessContext.FromPersil(source);var h=Header();SensusBusinessContext.Apply(h,new(){StatusLahan="NON_ORGANIK",LuasHa=1},metadata);
-        Assert.Equal("ORGANIK",h.StatusLahan);Assert.Equal("PERSIL",h.StatusLahanSumber);Assert.Equal(12.5m,h.LuasHa);Assert.Equal(1250,h.JumlahPokokPersil);
+        Assert.Equal("NON_ORGANIK",h.StatusLahan);Assert.Equal("MANUAL",h.StatusLahanSumber);Assert.Equal(1m,h.LuasHa);Assert.Equal(1250,h.JumlahPokokPersil);
+        var filter = Filter(); filter.StatusLahan = "N";
+        var report = SensusBusinessReportQuery.Build([h], [], filter);
+        Assert.Equal("NON_ORGANIK", Assert.Single(report.Observations).StatusLahan);
+        Assert.Equal(1m, Assert.Single(report.Rekap).LuasHa);
+        filter.StatusLahan = "ORGANIK";
+        Assert.Empty(SensusBusinessReportQuery.Build([h], [], filter).Observations);
         Assert.Null(SensusBusinessContext.FromPersil(new Dictionary<string,object?>()).StatusLahan);Assert.Equal("KONVERSI",SensusBusinessContext.NormalizeLand("konversi"));
         Assert.NotNull(SensusBusinessContext.Validate(new(){JenisForm="FORM2"},new SnsJenis(),"FORM2"));
     }

@@ -153,6 +153,55 @@ public sealed partial class WebGisReader : IAsyncDisposable
         return result;
     }
 
+    /* ---------- Daftar fitur untuk dipilih saat mengedit objek ---------- */
+
+    public const int MaxFeaturePage = 500;
+
+    // Mengembalikan FeatureCollection WGS84 (bukan MVT) agar editor bisa menampilkan
+    // atribut & koordinat fitur yang akan diubah. Null = layer tidak ditemukan.
+    public async Task<JsonObject?> ListFeaturesAsync(Guid id, string? search, int limit, CancellationToken ct)
+    {
+        var source = Require();
+        limit = Math.Clamp(limit, 1, MaxFeaturePage);
+        await using var conn = await source.OpenConnectionAsync(ct);
+        string? tableName;
+        await using (var find = new NpgsqlCommand(
+            "SELECT table_name FROM app.layers WHERE id = @id AND state = 'READY' AND layer_type = 'VECTOR' AND is_visible = true",
+            conn))
+        {
+            find.Parameters.AddWithValue("id", id);
+            tableName = await find.ExecuteScalarAsync(ct) as string;
+        }
+        if (tableName == null || !LayerTablePattern().IsMatch(tableName)) return null;
+
+        var pattern = string.IsNullOrWhiteSpace(search) ? null : $"%{search.Trim()}%";
+        var sql = $"""
+            SELECT feature_id, COALESCE(properties, jsonb_build_object())::text,
+                   ST_AsGeoJSON(ST_Transform(geom, 4326))::text
+            FROM gis."{tableName}"
+            WHERE geom IS NOT NULL
+              AND (@pattern::text IS NULL OR feature_id ILIKE @pattern OR properties::text ILIKE @pattern)
+            ORDER BY feature_id
+            LIMIT @limit
+            """;
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("pattern", NpgsqlTypes.NpgsqlDbType.Text, (object?)pattern ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("limit", limit);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        var features = new JsonArray();
+        while (await reader.ReadAsync(ct))
+        {
+            features.Add(new JsonObject
+            {
+                ["type"] = "Feature",
+                ["id"] = reader.GetString(0),
+                ["properties"] = JsonNode.Parse(reader.GetString(1)),
+                ["geometry"] = JsonNode.Parse(reader.GetString(2)),
+            });
+        }
+        return new JsonObject { ["type"] = "FeatureCollection", ["features"] = features };
+    }
+
     /* ---------- Vector tile (MVT), setara getVectorTile ---------- */
 
     public async Task<TileResult> GetVectorTileAsync(Guid id, int z, int x, int y, CancellationToken ct)

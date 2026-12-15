@@ -55,9 +55,15 @@ public static class SensusBusinessReportQuery
         if(f.JenisId!=null)q=q.Where(h=>h.HptDetails.Any(d=>d.HptId==f.JenisId)||!h.HptDetails.Any()&&h.JenisId==f.JenisId);
         if(f.JenisForm!=null)q=q.Where(h=>h.JenisForm==f.JenisForm);
         var land=SensusBusinessContext.NormalizeLand(f.StatusLahan);
-        if(land=="BELUM_DIKETAHUI")q=q.Where(h=>h.StatusLahan==null||h.StatusLahan=="");
-        else if(land=="RAA")q=q.Where(h=>h.StatusLahan=="RAA"||h.StatusLahan=="RA");
-        else if(land!=null)q=q.Where(h=>h.StatusLahan==land);
+        if (land == "BELUM_DIKETAHUI")
+            q = q.Where(h => h.StatusLahan == null || h.StatusLahan.Trim() == "" ||
+                h.StatusLahan.Trim().ToUpper().Replace("-", "_").Replace(" ", "_") == land);
+        else if (land != null)
+        {
+            var aliases = SensusBusinessContext.LandAliases(land);
+            q = q.Where(h => h.StatusLahan != null &&
+                aliases.Contains(h.StatusLahan.Trim().ToUpper().Replace("-", "_").Replace(" ", "_")));
+        }
         return q;
     }
     public static async Task<SnsBusinessReport?> ReadAsync(AppDbContext db,SensusBusinessFilter filter,CancellationToken ct=default)
@@ -85,11 +91,11 @@ public static class SensusBusinessReportQuery
         var approved=source.Where(h=>h.Status==SnsStatus.Approved&&h.TanggalSensus>=from&&h.TanggalSensus<=to)
             .Where(h=>string.IsNullOrWhiteSpace(filter.Wilayah)||h.KodeWilayah==filter.Wilayah.Trim())
             .Where(h=>filter.JenisId==null||h.HptDetails.Any(d=>d.HptId==filter.JenisId)||h.HptDetails.Count==0&&h.JenisId==filter.JenisId).Where(h=>filter.JenisForm==null||h.JenisForm==filter.JenisForm)
-            .Where(h=>land==null||(land=="BELUM_DIKETAHUI"?string.IsNullOrEmpty(h.StatusLahan):land=="RAA"?h.StatusLahan is "RAA" or "RA":h.StatusLahan==land)).ToList();
+            .Where(h => land == null || LandOrUnknown(h.StatusLahan) == land).ToList();
         // One latest approved observation per HPT/parcel/form/land/month. No double-counted rechecks.
         var selected=approved.SelectMany(SensusParcelHpt.Expand)
             .Where(h=>filter.JenisId==null||h.JenisId==filter.JenisId)
-            .GroupBy(h=>new{h.PersilSumber,h.PersilId,h.JenisId,h.JenisForm,h.StatusLahan,Month=h.TanggalSensus.ToString("yyyy-MM")})
+            .GroupBy(h=>new{h.PersilSumber,h.PersilId,h.JenisId,h.JenisForm,StatusLahan=LandOrUnknown(h.StatusLahan),Month=h.TanggalSensus.ToString("yyyy-MM")})
             .Select(g=>g.OrderByDescending(h=>h.TanggalSensus).ThenByDescending(h=>h.Id).First()).ToList();
         var observations=selected.Select(h=>
         {
@@ -98,7 +104,7 @@ public static class SensusBusinessReportQuery
             var details=h.Details.Where(d=>d.Parameter!=null).GroupBy(d=>d.NoPokok??0).OrderBy(g=>g.Key)
                 .Select(g=>new SnsReportSample(g.Key,g.GroupBy(d=>d.Parameter!.Code).ToDictionary(p=>p.Key,p=>(object?)p.Last().NilaiAngka??p.Last().NilaiTeks))).ToList();
             return new SnsReportObservation(h.Id,h.SensusNo,h.TanggalSensus.ToString("yyyy-MM"),h.TanggalSensus,h.JenisId??0,h.Jenis?.Name??"",h.Jenis?.ReportGroup??"LAINNYA",
-                h.PersilSumber,h.PersilId,h.PersilKode,h.KodeWilayah,h.KodeAfdeling,string.IsNullOrWhiteSpace(h.StatusLahan)?"BELUM_DIKETAHUI":h.StatusLahan,h.JenisForm,h.JumlahPokokSampel,h.JumlahPokokTerserang,
+                h.PersilSumber,h.PersilId,h.PersilKode,h.KodeWilayah,h.KodeAfdeling,LandOrUnknown(h.StatusLahan),h.JenisForm,h.JumlahPokokSampel,h.JumlahPokokTerserang,
                 Percent(h.JumlahPokokTerserang,h.JumlahPokokSampel),SensusBusinessContext.Dto(h),SensusHptEvaluation.Evaluate(h),h.Petugas?.Name??"",h.ApprovedBy?.Name,h.ApprovedAt,
                 h.Petugas?.Group?.Name,h.ApprovedBy?.Group?.Name,parameters,details);
         }).OrderBy(o=>o.Periode).ThenBy(o=>o.Wilayah).ThenBy(o=>o.PersilKode).ThenBy(o=>o.PersilSumber).ThenBy(o=>o.PersilId)
@@ -131,6 +137,7 @@ public static class SensusBusinessReportQuery
         if(observations.Any(o=>o.StatusLahan=="BELUM_DIKETAHUI"))reportNotes.Add("Sebagian data lama belum memiliki snapshot status lahan; tidak diasumsikan Organik/Non-Organik.");
         return new(from,to,filter.Wilayah,land,filter.JenisForm,filter.JenisId,approved.Count,kinds,observations,matrix,memo,analytics,reportNotes);
     }
+    private static string LandOrUnknown(string? status) => SensusBusinessContext.NormalizeLand(status) ?? "BELUM_DIKETAHUI";
     private static string Parcel(SnsReportObservation o)=>o.PersilSumber+"|"+o.PersilId;
     private static decimal? Percent(int count,int sample)=>sample>0?decimal.Round(count*100m/sample,4):null;
 }

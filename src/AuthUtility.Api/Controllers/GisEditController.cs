@@ -22,6 +22,7 @@ public partial class GisEditController(
     AppDbContext db,
     WebGisReader webGis,
     GisWebGisPublisher publisher,
+    PersilGeomPublisher persilPublisher,
     IPermissionService permissions) : ControllerBase
 {
     private const string GisMenu = "GIS_PETA";
@@ -35,22 +36,146 @@ public partial class GisEditController(
     private int CurrentUserId => int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
     private string CurrentName => User.FindFirstValue(ClaimTypes.Name) ?? CurrentUserId.ToString();
 
-    // Katalog layer vektor WebGIS yang boleh dipilih editor.
+    // Katalog layer vektor yang boleh dipilih editor (WebGIS + persil master helpdesk).
     [HttpGet("layers")]
     public async Task<IActionResult> Layers([FromServices] ILogger<GisEditController> logger, CancellationToken ct)
     {
         if (!await CanEditAsync()) return Forbid();
-        if (!webGis.Configured) return Ok(new { configured = false, items = Array.Empty<object>() });
+
+        // Persil selalu tersedia sebagai target edit karena tersimpan di helpdeskasd.
+        var persilLayers = PersilCatalog(await PersilCountsAsync(ct));
+
+        if (!webGis.Configured)
+            return Ok(new { configured = true, items = persilLayers });
 
         try
         {
-            return Ok(new { configured = true, items = await webGis.ListEditableLayersAsync(ct) });
+            var webGisLayers = (await webGis.ListEditableLayersAsync(ct))
+                .Select(x => (object)new { id = x.Id.ToString(), name = x.Name, geometryType = x.GeometryType, featureCount = x.FeatureCount })
+                .ToList();
+            return Ok(new { configured = true, items = webGisLayers.Concat(persilLayers).ToList() });
         }
         catch (NpgsqlException error)
         {
-            logger.LogWarning(error, "Katalog layer target WebGIS gagal dibaca");
-            return StatusCode(503, new { message = "Layer target WebGIS sementara tidak tersedia. Coba muat ulang katalog." });
+            logger.LogWarning(error, "Katalog layer target WebGIS gagal dibaca; hanya persil yang ditampilkan.");
+            return Ok(new { configured = false, items = persilLayers });
         }
+    }
+
+    private static List<object> PersilCatalog(List<(string Sumber, int Count)> counts)
+    {
+        if (counts.Count == 0)
+        {
+            counts = new List<(string, int)> { ("RSUP", 0), ("GHS", 0), ("RSTM", 0) };
+        }
+        return counts.Select(r => (object)new
+        {
+            id = PersilLayerIds.LayerId(r.Sumber).ToString(),
+            name = $"Persil {r.Sumber}",
+            geometryType = "MULTIPOLYGON",
+            featureCount = r.Count,
+            isPersil = true,
+            sumber = r.Sumber,
+        }).ToList();
+    }
+
+    private async Task<List<(string Sumber, int Count)>> PersilCountsAsync(CancellationToken ct)
+    {
+        var rows = await db.MstPersilGeoms.AsNoTracking()
+            .Where(x => x.Aktif)
+            .GroupBy(x => x.Sumber)
+            .Select(g => new { Sumber = g.Key, Count = g.Count() })
+            .ToListAsync(ct);
+        return rows.Select(r => (r.Sumber, r.Count)).ToList();
+    }
+
+    // Fitur satu layer (WebGIS atau persil), dipakai editor untuk memilih objek yang akan diubah/dihapus.
+    [HttpGet("layers/{layerId:guid}/features")]
+    public async Task<IActionResult> LayerFeatures(
+        [FromServices] ILogger<GisEditController> logger, Guid layerId,
+        [FromQuery] string? search, [FromQuery] int limit = 200, CancellationToken ct = default)
+    {
+        if (!await CanEditAsync()) return Forbid();
+
+        // Persil pseudo-layer: baca dari MstPersilGeom.
+        var persilSumber = PersilLayerIds.Sumber(layerId);
+        if (persilSumber != null)
+            return await PersilFeaturesAsync(persilSumber, search, limit, ct);
+
+        if (!webGis.Configured) return Ok(new { configured = false, features = Array.Empty<object>() });
+
+        try
+        {
+            var collection = await webGis.ListFeaturesAsync(layerId, search, limit, ct);
+            return collection == null
+                ? NotFound(new { message = "Layer vektor WebGIS tidak ditemukan atau tidak aktif." })
+                : Ok(new { configured = true, features = collection ["features"] });
+        }
+        catch (Exception error) when (error is NpgsqlException or PostgresException)
+        {
+            logger.LogWarning(error, "Fitur layer WebGIS gagal dibaca");
+            return StatusCode(503, new { message = "Fitur layer WebGIS sementara tidak tersedia." });
+        }
+    }
+
+    private async Task<IActionResult> PersilFeaturesAsync(string sumber, string? search, int limit, CancellationToken ct)
+    {
+        limit = Math.Clamp(limit, 1, 1000);
+        var query = db.MstPersilGeoms.AsNoTracking().Where(x => x.Aktif && x.Sumber == sumber);
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim();
+            query = query.Where(x => x.KodePersil.Contains(term)
+                || x.KodeBlok.Contains(term)
+                || (x.NamaPersil != null && x.NamaPersil.Contains(term)));
+        }
+        var rows = await query.OrderBy(x => x.KodePersil).ThenBy(x => x.BlokSeq).Take(limit).ToListAsync(ct);
+        var features = rows.Select(r =>
+        {
+            JsonElement geometry = default;
+            if (r.GeoJson is { } gj && gj.ValueKind == JsonValueKind.Object
+                && gj.TryGetProperty("geometry", out var g))
+            {
+                geometry = g;
+            }
+            return (object)new
+            {
+                // Id baris, bukan KodePersil: satu kode bisa punya beberapa blok.
+                type = "Feature",
+                id = r.Id.ToString(),
+                geometry,
+                properties = new
+                {
+                    id = r.Id,
+                    label = PersilFeatureLabel(r),
+                    kodePersil = r.KodePersil,
+                    sumber = r.Sumber,
+                    namaPersil = r.NamaPersil,
+                    komoditas = r.Komoditas,
+                    kodeWilayah = r.KodeWilayah,
+                    kodeAfdeling = r.KodeAfdeling,
+                    kodeDivisi = r.KodeDivisi,
+                    kodeBlok = r.KodeBlok,
+                    blokSeq = r.BlokSeq,
+                    perluDiperbaiki = r.PerluDiperbaiki,
+                    luasHa = r.LuasHa,
+                    statusLahan = r.StatusLahan,
+                },
+            };
+        }).ToList();
+        return Ok(new { configured = true, features });
+    }
+
+    // Label pilihan fitur: kode saja tidak cukup untuk membedakan beberapa blok dengan kode sama.
+    private static string PersilFeatureLabel(MstPersilGeom r)
+    {
+        var bagian = new List<string>();
+        if (!string.IsNullOrWhiteSpace(r.KodeWilayah)) bagian.Add(r.KodeWilayah.Trim());
+        if (!string.IsNullOrWhiteSpace(r.KodeDivisi)) bagian.Add(r.KodeDivisi.Trim());
+        if (!string.IsNullOrWhiteSpace(r.KodeAfdeling)) bagian.Add(r.KodeAfdeling.Trim());
+        if (!string.IsNullOrWhiteSpace(r.KodeBlok)) bagian.Add($"blok {r.KodeBlok.Trim()}");
+        var akhir = bagian.Count > 0 ? $" · {string.Join("/", bagian)}" : "";
+        return $"{r.KodePersil}{akhir} · baris {r.Id}{(r.PerluDiperbaiki ? " (perlu perbaikan)" : "")}";
     }
 
     [HttpGet]
@@ -81,7 +206,30 @@ public partial class GisEditController(
                 x.CreatedByUserId, x.CreatedByName, x.CreatedAt, x.UpdatedAt,
             })
             .ToListAsync(ct);
-        return Ok(new { items });
+
+        // TargetFeatureId edit persil adalah nomor baris MstPersilGeom. Antrean pemeriksaan tetap
+        // perlu kode agar reviewer tahu persil mana yang dimaksud.
+        var barisTerpakai = items
+            .Where(x => PersilLayerIds.Sumber(x.LayerId) != null && long.TryParse(x.TargetFeatureId, out _))
+            .Select(x => long.Parse(x.TargetFeatureId!))
+            .Distinct()
+            .ToList();
+        Dictionary<long, string> labelBaris;
+        if (barisTerpakai.Count == 0) labelBaris = [];
+        else
+        {
+            var persilRows = await db.MstPersilGeoms.AsNoTracking()
+                .Where(x => barisTerpakai.Contains(x.Id)).ToListAsync(ct);
+            labelBaris = persilRows.ToDictionary(x => (long)x.Id, PersilFeatureLabel);
+        }
+        var targetLabels = new Dictionary<long, string>();
+        foreach (var item in items)
+        {
+            if (PersilLayerIds.Sumber(item.LayerId) == null) continue;
+            if (!long.TryParse(item.TargetFeatureId, out var barisId)) continue;
+            if (labelBaris.TryGetValue(barisId, out var label)) targetLabels[item.Id] = label;
+        }
+        return Ok(new { items, targetLabels });
     }
 
     [HttpGet("{id:long}")]
@@ -254,10 +402,15 @@ public partial class GisEditController(
 
         row.Status = GisEditStatus.Dipublikasikan;
 
-        var outcome = row.ActionType == "EDIT_FEATURE"
-            ? await publisher.ApplyAsync(row.LayerId, row.Operation, row.TargetFeatureId,
-                row.FeatureGeojson, row.Properties, row.Id, ct)
-            : new PublishOutcome(true, "PUBLISHED", null);
+        PublishOutcome outcome;
+        if (row.ActionType != "EDIT_FEATURE")
+            outcome = new PublishOutcome(true, "PUBLISHED", null);
+        else if (PersilLayerIds.Sumber(row.LayerId) is string persilSumber)
+            outcome = await persilPublisher.ApplyAsync(persilSumber, row.Operation, row.TargetFeatureId,
+                row.FeatureGeojson, row.Properties, ct);
+        else
+            outcome = await publisher.ApplyAsync(row.LayerId, row.Operation, row.TargetFeatureId,
+                row.FeatureGeojson, row.Properties, row.Id, ct);
         row.PublishState = outcome.State;
         row.PublishNote = outcome.State == "PUBLISHED" ? null : outcome.Note;
         if (outcome.Published && outcome.Note != null) row.TargetFeatureId = outcome.Note;
@@ -275,8 +428,13 @@ public partial class GisEditController(
         if (row.Status != GisEditStatus.Dipublikasikan || row.PublishState == "PUBLISHED")
             return BadRequest(new { message = "Hanya edit DIPUBLIKASIKAN dengan publishState PUBLISHED-lost yang bisa dipasang ulang." });
 
-        var outcome = await publisher.ApplyAsync(row.LayerId, row.Operation, row.TargetFeatureId,
-            row.FeatureGeojson, row.Properties, row.Id, ct);
+        PublishOutcome outcome;
+        if (PersilLayerIds.Sumber(row.LayerId) is string persilSumber)
+            outcome = await persilPublisher.ApplyAsync(persilSumber, row.Operation, row.TargetFeatureId,
+                row.FeatureGeojson, row.Properties, ct);
+        else
+            outcome = await publisher.ApplyAsync(row.LayerId, row.Operation, row.TargetFeatureId,
+                row.FeatureGeojson, row.Properties, row.Id, ct);
         row.PublishState = outcome.State;
         row.PublishNote = outcome.State == "PUBLISHED" ? null : outcome.Note;
         if (outcome.Published && outcome.Note != null) row.TargetFeatureId = outcome.Note;

@@ -35,7 +35,9 @@ public class GisLayerCreationTests
         var controller = Controller(db, reader, userId: 1, MenuPermission.Create);
         var result = Assert.IsType<OkObjectResult>(await controller.Layers(
             Microsoft.Extensions.Logging.Abstractions.NullLogger<GisEditController>.Instance, default));
-        Assert.False(JsonSerializer.SerializeToElement(result.Value).GetProperty("configured").GetBoolean());
+        var catalog = JsonSerializer.SerializeToElement(result.Value);
+        Assert.True(catalog.GetProperty("configured").GetBoolean());
+        Assert.Contains("Persil RSUP", catalog.GetProperty("items").GetRawText());
         Assert.IsType<OkObjectResult>(await controller.List(null, null, null, mine: true));
     }
 
@@ -48,6 +50,7 @@ public class GisLayerCreationTests
         builder.Services.AddSingleton<IPermissionService>(new Permissions([MenuPermission.Create]));
         builder.Services.AddSingleton<WebGisReader>();
         builder.Services.AddSingleton<GisWebGisPublisher>();
+        builder.Services.AddScoped<PersilGeomPublisher>();
         builder.Services.AddAuthorization();
         builder.Services.AddControllers().AddApplicationPart(typeof(GisEditController).Assembly);
 
@@ -154,6 +157,98 @@ public class GisLayerCreationTests
     }
 
     [Fact]
+    public async Task GeoJsonImportIsStoredWithoutGdal()
+    {
+        await using var db = Database();
+        await using var reader = new WebGisReader(Config);
+        var owner = Controller(db, reader, userId: 1, MenuPermission.Create);
+        var input = new GisEditController.LayerForm
+        {
+            LayerName = "Titik Fasilitas", Code = "FAS-1", Category = "Fasilitas", Region = "RSUP",
+            LayerType = "VECTOR",
+            File = File("""
+                {"type":"FeatureCollection","features":[
+                  {"type":"Feature","properties":{"nama":"A"},"geometry":{"type":"Point","coordinates":[102,-1]}},
+                  {"type":"Feature","properties":{"nama":"B"},"geometry":{"type":"Point","coordinates":[102.001,-1.001]}}
+                ]}
+                """, "titik.geojson"),
+        };
+        Assert.IsType<OkObjectResult>(await owner.SaveLayer(null, input, Config, default));
+        var row = await db.GisLayerEdits.SingleAsync();
+        Assert.Equal("UPLOAD_LAYER", row.ActionType);
+        Assert.Contains("nama", row.FeatureGeojson);
+        var properties = JsonSerializer.Deserialize<JsonElement>(row.Properties!);
+        Assert.Equal("geojson", properties.GetProperty("format").GetString());
+        Assert.Equal("Point", properties.GetProperty("geometryType").GetString());
+        Assert.Equal(4326, properties.GetProperty("epsg").GetInt32());
+        Assert.Equal(2, properties.GetProperty("metrics").GetProperty("featureCount").GetInt32());
+    }
+
+    [Fact]
+    public void SelfIntersectingPolygonIsRejected()
+    {
+        using var doc = JsonDocument.Parse("""
+            {"type":"Polygon","coordinates":[[[0,1],[-0.588,-0.809],[0.951,0.309],[-0.951,0.309],[0.588,-0.809],[0,1]]]}
+            """);
+        var error = Assert.Throws<InvalidDataException>(() => GisLayerGeometry.Analyze(doc.RootElement, "Polygon"));
+        Assert.Contains("memotong dirinya sendiri", error.Message);
+    }
+
+    [Fact]
+    public void ParcelRingWithRepeatAndTinyGapIsAccepted()
+    {
+        using var doc = JsonDocument.Parse("""
+            {"type":"Polygon","coordinates":[[[102,-1],[102,-1],[102.0015,-1],[102.001,-0.999],[102,-0.999],[102,-0.9999999]]]}
+            """);
+        var output = JsonSerializer.SerializeToElement(GisLayerGeometry.Analyze(doc.RootElement, "Polygon"));
+        Assert.InRange(output.GetProperty("areaSquareMeters").GetDouble(), 15000, 16000);
+    }
+
+    [Fact]
+    public void ProjectedCoordinatesAskForEpsgSource()
+    {
+        using var doc = JsonDocument.Parse("""
+            {"type":"Polygon","coordinates":[[[469000,9561000],[469100,9561000],[469100,9561100],[469000,9561100],[469000,9561000]]]}
+            """);
+        var error = Assert.Throws<InvalidDataException>(() => GisLayerGeometry.Analyze(doc.RootElement, "Polygon"));
+        Assert.Contains("Isi kolom EPSG", error.Message);
+    }
+
+    [Fact]
+    public async Task DrawnDraftGeometryCanBeReplaced()
+    {
+        await using var db = Database();
+        await using var reader = new WebGisReader(Config);
+        var owner = Controller(db, reader, userId: 1, MenuPermission.Create, MenuPermission.Update);
+        var input = new GisEditController.LayerForm
+        {
+            LayerName = "Area", Code = "AR-1", Category = "Area", Region = "W3", LayerType = "VECTOR",
+            GeometryType = "Polygon", Epsg = 4326,
+            Geometry = """{"type":"Polygon","coordinates":[[[102,-1],[102.001,-1],[102.001,-0.999],[102,-0.999],[102,-1]]]}""",
+        };
+        Assert.IsType<OkObjectResult>(await owner.SaveLayer(null, input, Config, default));
+        var row = await db.GisLayerEdits.SingleAsync();
+        var before = row.FeatureGeojson;
+        input.Geometry = """{"type":"Polygon","coordinates":[[[102.01,-1],[102.011,-1],[102.011,-0.999],[102.01,-0.999],[102.01,-1]]]}""";
+        Assert.IsType<OkObjectResult>(await owner.SaveLayer(row.Id, input, Config, default));
+        Assert.NotEqual(before, row.FeatureGeojson);
+        Assert.Contains("102.01", row.FeatureGeojson!);
+        Assert.Contains("\"format\":\"draw\"", row.Properties);
+    }
+
+    [Fact]
+    public async Task FeatureBrowserReportsUnconfiguredWebGis()
+    {
+        await using var db = Database();
+        await using var reader = new WebGisReader(Config);
+        var viewer = Controller(db, reader, userId: 1);
+        var result = Assert.IsType<OkObjectResult>(await viewer.LayerFeatures(
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<GisEditController>.Instance,
+            Guid.NewGuid(), "hd-1", 10, default));
+        Assert.False(JsonSerializer.SerializeToElement(result.Value).GetProperty("configured").GetBoolean());
+    }
+
+    [Fact]
     public async Task RasterPreviewAndOriginalAreProtectedUntilApproval()
     {
         await using var db = Database();
@@ -175,11 +270,17 @@ public class GisLayerCreationTests
         Assert.Equal(row.RasterFile, download.FileContents);
     }
 
+    private static FormFile File(string json, string name)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(json);
+        return new FormFile(new MemoryStream(bytes), 0, bytes.Length, "File", name);
+    }
+
     private static AppDbContext Database() => new(new DbContextOptionsBuilder<AppDbContext>()
         .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
 
     private static GisEditController Controller(AppDbContext db, WebGisReader reader, int userId, params MenuPermission[] grants) =>
-        new(db, reader, new GisWebGisPublisher(Config), new Permissions(grants))
+        new(db, reader, new GisWebGisPublisher(Config), new PersilGeomPublisher(db), new Permissions(grants))
         {
             ControllerContext = new()
             {

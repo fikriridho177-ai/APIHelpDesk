@@ -93,8 +93,8 @@ public record LynSummaryDto(
 
 /* ---------- Request ---------- */
 
-// Data akun login untuk mengisi awal bagian "pemohon" di form.
-public record LynRequesterProfileDto(string Name, string Email, string? Phone, string? DeptId, int? CompanyId);
+// Data akun login dari view HelpDesk vwUtlUser untuk mengisi awal bagian pemohon.
+public record LynRequesterProfileDto(string Name, string Email, string? Phone, string? DeptId, int? CompanyId, string? Department = null);
 
 // Isian form pengajuan (mengikuti form permintaan GIS).
 public class CreateLynRequest

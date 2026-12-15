@@ -16,7 +16,7 @@ public partial class PersilReader
         new[] { (Company: "RSUP", Database: "MyPAD"), (Company: "GHS", Database: "MyPADGHS"), (Company: "RSTM", Database: "MyPADRSTM") }
             .SelectMany(company => new[]
             {
-                CompanySource(company.Company, company.Database, "KELAPA", "vwMstPersilKelapa"),
+                CompanySource(company.Company, company.Database, "KELAPA", "tblMstPersilKelapa"),
                 CompanySource(company.Company, company.Database, "NANAS", "vwNNSTrnInventarisNenasAll")
             })
             .ToDictionary(source => source.Key, StringComparer.OrdinalIgnoreCase);
@@ -61,7 +61,7 @@ public partial class PersilReader
         if (region == "NULL") return [];
 
         await using var command = connection.CreateCommand();
-        command.CommandText = $"SELECT DISTINCT {region} AS Wilayah FROM [dbo].[{source.Table}] WHERE {ActiveFilter(source)}{region} IS NOT NULL ORDER BY Wilayah";
+        command.CommandText = $"SELECT DISTINCT {region} AS Wilayah FROM [dbo].[{source.Table}] WHERE {ActiveFilter(source, columns)}{region} IS NOT NULL ORDER BY Wilayah";
         await using var reader = await command.ExecuteReaderAsync();
         var regions = new List<string>();
         while (await reader.ReadAsync()) regions.Add(reader.GetString(0));
@@ -105,7 +105,7 @@ public partial class PersilReader
         }
 
         var top = limit.HasValue ? $"TOP ({limit.Value}) " : "";
-        command.CommandText = $"SELECT {top}* FROM [dbo].[{source.Table}] WHERE {ActiveFilter(source)}{string.Join(" AND ", filters)} ORDER BY {parcel}, {parcelId}";
+        command.CommandText = $"SELECT {top}* FROM [dbo].[{source.Table}] WHERE {ActiveFilter(source, columns)}{string.Join(" AND ", filters)} ORDER BY {parcel}, {parcelId}";
         await using var reader = await command.ExecuteReaderAsync();
         var rows = new List<T>();
         while (await reader.ReadAsync()) rows.Add(map(ReadAll(reader)));
@@ -129,8 +129,8 @@ public partial class PersilReader
         return Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
-    private static string ActiveFilter(Source source) =>
-        source.Komoditas == "KELAPA" ? "[NotActive] = 0 AND " : "";
+    private static string ActiveFilter(Source source, HashSet<string> columns) =>
+        source.Komoditas == "KELAPA" && columns.Contains("NotActive") ? "[NotActive] = 0 AND " : "";
 
     private static string FirstText(params string[] candidates)
     {
@@ -150,10 +150,13 @@ public partial class PersilReader
     private static Persil MapCompanyPersil(Source source, Dictionary<string, object?> row, bool withDetail)
     {
         var parcel = MapQcPersil(row);
-        return new Persil(source.Key, parcel.Subpersil ?? parcel.PersilKode, parcel.Afdeling, parcel.Wilayah,
+        var kode = source.Komoditas == "KELAPA"
+            ? Text(row.GetValueOrDefault("Persil"))
+            : Text(row.GetValueOrDefault("KodePersil")) ?? parcel.PersilKode;
+        return new Persil(source.Key, kode, parcel.Afdeling, parcel.Wilayah,
             Number(row.GetValueOrDefault("Latitude") ?? DBNull.Value),
             Number(row.GetValueOrDefault("Longitude") ?? DBNull.Value),
-            parcel.PersilId, parcel.PersilKode, withDetail ? row : null);
+            parcel.PersilId, kode, withDetail ? row : null);
     }
 
     public static QcPersil MapQcPersil(IReadOnlyDictionary<string, object?> values)
