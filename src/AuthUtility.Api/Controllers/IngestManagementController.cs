@@ -152,7 +152,7 @@ public class IngestManagementController(
                 totalWritten = deadLetter.TotalWritten,
                 totalDropped = deadLetter.TotalDropped
             },
-            checkedAt = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss")
+            checkedAt = DateTime.UtcNow.AddHours(7).ToString("yyyy-MM-dd HH:mm:ss")
         });
     }
 }

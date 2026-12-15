@@ -162,13 +162,23 @@ public class WadMonitoringController(
             out var number) && double.IsFinite(number);
     }
 
+    // Tanpa penanda zona, jadi nilai bertipe timestamptz ditulis sebagai jam dinding WIB
+    // supaya tanggal yang terbaca klien sesuai kalender Indonesia bagian barat.
     private static object? Value(object value) => value switch
     {
         DBNull => null,
-        DateTime date => date.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture),
-        DateTimeOffset date => date.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture),
+        DateTime date => WallClock(date).ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture),
+        DateTimeOffset date => date.ToOffset(TimeSpan.FromHours(7))
+            .ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture),
         byte[] => null,
         string text => text.Trim(),
+        _ => value,
+    };
+
+    private static DateTime WallClock(DateTime value) => value.Kind switch
+    {
+        DateTimeKind.Utc => value.AddHours(7),
+        DateTimeKind.Local => value.ToUniversalTime().AddHours(7),
         _ => value,
     };
 }

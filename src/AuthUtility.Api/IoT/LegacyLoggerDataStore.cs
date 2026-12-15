@@ -256,6 +256,14 @@ public sealed class LegacyLoggerDataStore(
         return (reader.GetInt32(0), reader.GetString(1));
     }
 
+    /// <summary>
+    /// ts perangkat adalah waktu dinding WIB tanpa zona. Kolom "TanggalSensor" bertipe
+    /// timestamptz, jadi konversinya dikerjakan di C#: Npgsql menolak offset selain 0 dan
+    /// nilai tanpa zona ditafsirkan memakai zona koneksi (produksi: America/New_York, +12 jam).
+    /// </summary>
+    public static DateTime ToSensorInstant(DateTime wallClockWib) =>
+        DateTime.SpecifyKind(wallClockWib.AddHours(-7), DateTimeKind.Utc);
+
     private static async Task<(long RawId, string Action)> UpsertRawHeader(
         DbConnection connection,
         DbTransaction transaction,
@@ -275,7 +283,7 @@ public sealed class LegacyLoggerDataStore(
                 LIMIT 1
                 """;
             AddParam(find, "@LoggerID", loggerId);
-            AddParam(find, "@TanggalSensor", sensorTime);
+            AddParam(find, "@TanggalSensor", ToSensorInstant(sensorTime));
 
             var existing = await find.ExecuteScalarAsync(ct);
             if (existing is not null && existing is not DBNull)
@@ -308,7 +316,7 @@ public sealed class LegacyLoggerDataStore(
             RETURNING "RawID"
             """;
         AddParam(insert, "@LoggerID", loggerId);
-        AddParam(insert, "@TanggalSensor", sensorTime);
+        AddParam(insert, "@TanggalSensor", ToSensorInstant(sensorTime));
         AddParam(insert, "@Ket", ket);
         AddParam(insert, "@PayloadRaw", payloadRaw);
 
@@ -480,7 +488,7 @@ public sealed class LegacyLoggerDataStore(
         LegacySaveDeviceInfo? device,
         string? ket)
     {
-        AddParam(cmd, "@Tanggal", sensorTime);
+        AddParam(cmd, "@Tanggal", ToSensorInstant(sensorTime));
         AddParam(cmd, "@RSSI", device?.Rssi);
         AddParam(cmd, "@WiFiConnected", device?.Wifi);
         AddParam(cmd, "@MQTTConnected", device?.Mqtt);

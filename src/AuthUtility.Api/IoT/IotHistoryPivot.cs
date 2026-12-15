@@ -5,8 +5,27 @@ namespace AuthUtility.Api.IoT;
 
 public static class IotHistoryPivot
 {
-    public static DateTime ToUtc(DateTime wib) => new DateTimeOffset(
-        DateTime.SpecifyKind(wib, DateTimeKind.Unspecified), TimeSpan.FromHours(7)).UtcDateTime;
+    /// <summary>
+    /// Jam dinding WIB -> instan UTC yang siap diikat ke parameter timestamptz. Npgsql hanya
+    /// menerima DateTimeOffset ber-offset 0, dan nilai tanpa zona akan ditafsirkan memakai zona
+    /// koneksi (produksi: America/New_York) sehingga bergeser 12 jam. Konversi dikerjakan di C#.
+    /// </summary>
+    public static DateTime ToWibInstant(DateTime wib) =>
+        DateTime.SpecifyKind(wib.AddHours(-7), DateTimeKind.Utc);
+
+    /// <summary>
+    /// Kolom "Bucket" bertipe timestamptz, jadi nilai yang dibaca sudah berupa instan
+    /// benar. Dikembalikan sebagai offsets WIB eksplisit (+07:00) supaya bagian tanggal
+    /// dari string ISO langsung mengikuti kalender WIB dan tetap benar bila di-parse
+    /// sebagai instan.
+    /// </summary>
+    public static DateTimeOffset ToWibOffset(DateTime value)
+    {
+        var instant = value.Kind == DateTimeKind.Unspecified
+            ? new DateTimeOffset(DateTime.SpecifyKind(value, DateTimeKind.Utc), TimeSpan.Zero)
+            : new DateTimeOffset(value);
+        return instant.ToOffset(TimeSpan.FromHours(7));
+    }
 
     public static string Sql(bool ascending) => $$"""
         WITH watermark AS (
@@ -15,7 +34,9 @@ public static class IotHistoryPivot
             WHERE "LoggerID" = @loggerId
         ),
         now_cte AS (
-            SELECT now() + INTERVAL '7 hours' AS val
+            -- Toleransi 15 menit untuk RTC perangkat yang sedikit maju; baris jauh di
+            -- masa depan (jam perangkat belum disinkronkan) sengaja tidak dihitung.
+            SELECT now() + INTERVAL '15 minutes' AS val
         ),
         active_since_cte AS (
             SELECT (SELECT val FROM now_cte) - INTERVAL '30 days' AS val
@@ -23,9 +44,9 @@ public static class IotHistoryPivot
         HistoryHeaders AS (
             SELECT H."RawID", H."LoggerID", H."TanggalSensor", H."ReceivedAt",
                 CASE @aggregation
-                    WHEN 'hour' THEN date_trunc('hour', H."TanggalSensor")
-                    WHEN 'day' THEN date_trunc('day', H."TanggalSensor")::timestamptz
-                    WHEN 'month' THEN date_trunc('month', H."TanggalSensor")
+                    WHEN 'hour' THEN date_trunc('hour', H."TanggalSensor" AT TIME ZONE 'Asia/Jakarta') AT TIME ZONE 'Asia/Jakarta'
+                    WHEN 'day' THEN date_trunc('day', H."TanggalSensor" AT TIME ZONE 'Asia/Jakarta') AT TIME ZONE 'Asia/Jakarta'
+                    WHEN 'month' THEN date_trunc('month', H."TanggalSensor" AT TIME ZONE 'Asia/Jakarta') AT TIME ZONE 'Asia/Jakarta'
                     ELSE H."TanggalSensor"
                 END AS "Bucket"
             FROM "TrnLoggerRawHdr" AS H
@@ -84,7 +105,14 @@ public static class IotHistoryPivot
                 ) AS "Revision"
             FROM HistoryHeaders H
             INNER JOIN HistoryPage T ON T."Bucket" = H."Bucket"
-            INNER JOIN "vw_WadLoggerKalibrasi" V ON V."RawID" = H."RawID"
+            -- Gembok LoggerID + rentang tanggal ditulis di dalam subquery, bukan hanya di H.
+            -- Bila hanya H yang disaring, perencana memecah view dan menurunkan
+            -- V."RawID" = H."RawID" menjadi join filter atas 891 juta pasangan baris:
+            -- satu permintaan harian butuh 50 detik sehingga UI sempat tampil kosong.
+            INNER JOIN (
+                SELECT * FROM "vw_WadLoggerKalibrasi"
+                WHERE "LoggerID" = @loggerId AND "TanggalSensor" >= @from AND "TanggalSensor" < @to
+            ) V ON V."RawID" = H."RawID"
             WHERE V."StatusKalibrasi" = 'OK' AND V."NilaiKalibrasi" IS NOT NULL
         )
         SELECT 'total' AS result_type, total, snapshot, 0::INTEGER AS sensor_parameter_id,
@@ -112,7 +140,9 @@ public static class IotHistoryPivot
                  ELSE AVG("NilaiKalibrasi") END AS value
         FROM Ranked WHERE "Revision" = 1
         GROUP BY "Bucket", "SensorParameterID"
-        ORDER BY 1, 7 {{(ascending ? "ASC" : "DESC")}}, 4;
+        -- 8 = "Bucket". Tanpa urutan ini baris satu bucket tersebar dan pembaca memecahnya
+        -- menjadi beberapa baris pengamatan.
+        ORDER BY 1, 8 {{(ascending ? "ASC" : "DESC")}}, 4;
         """;
 
     public static async Task<Result> Read(DbDataReader reader, int loggerId, int page, int pageSize, string aggregation, CancellationToken ct)
@@ -143,10 +173,10 @@ public static class IotHistoryPivot
             }
             else if (resultType == "data")
             {
-                var ts = ToUtc(reader.GetDateTime(7));
+                var ts = ToWibOffset(reader.GetDateTime(7));
                 if (current?.Ts != ts)
                 {
-                    current = new Row(loggerId, ts, new Dictionary<string, string?>());
+                    current = new Row(loggerId, ts, ReceivedAt(reader), new Dictionary<string, string?>());
                     rows.Add(current);
                 }
                 if (!reader.IsDBNull(3))
@@ -162,7 +192,10 @@ public static class IotHistoryPivot
     }
 
     private static string? Text(DbDataReader reader, int index) => reader.IsDBNull(index) ? null : reader.GetString(index).Trim();
+
+    // Waktu payload terakhir yang masuk ke bucket; UI memakai ini untuk menandai jam perangkat yang maju.
+    private static DateTimeOffset? ReceivedAt(DbDataReader reader) => reader.IsDBNull(9) ? null : ToWibOffset(reader.GetDateTime(9));
     public sealed record Parameter(int SensorParameterId, string? ParameterCode, string? NamaParameter, string? Satuan, bool Active);
-    public sealed record Row(int LoggerId, DateTime Ts, Dictionary<string, string?> Data);
+    public sealed record Row(int LoggerId, DateTimeOffset Ts, DateTimeOffset? ReceivedAt, Dictionary<string, string?> Data);
     public sealed record Result(int LoggerId, long Total, int Page, int PageSize, long SnapshotRawId, string Aggregation, string TimeZone, IReadOnlyList<Parameter> Parameters, IReadOnlyList<Row> Data);
 }

@@ -62,8 +62,8 @@ public class EcsController(
                 V.""KeteranganKalibrasi"" AS ""Keterangan"",
                 V.""TanggalSensor"" AS ""Tanggal""
             FROM ""vw_WadLoggerKalibrasi"" AS V
-            WHERE V.""TanggalSensor"" >= @date1
-              AND V.""TanggalSensor"" < @date2::date + INTERVAL '1 day'
+            WHERE V.""TanggalSensor"" >= (@date1::date AT TIME ZONE 'Asia/Jakarta')
+              AND V.""TanggalSensor"" < ((@date2::date + INTERVAL '1 day') AT TIME ZONE 'Asia/Jakarta')
             ORDER BY V.""LoggerID"", V.""SensorParameterID"", V.""TanggalSensor""");
 
     // GET api/ecs/tmak/2026-10-01/2026-10-14
@@ -91,8 +91,8 @@ public class EcsController(
             FROM ""vw_WadLoggerKalibrasi"" AS V
             WHERE V.""ParameterCode"" = 'SOIL_MOISTURE'
               AND V.""NilaiKalibrasi"" IS NOT NULL
-              AND V.""TanggalSensor"" >= @date1
-              AND V.""TanggalSensor"" < @date2::date + INTERVAL '1 day'
+              AND V.""TanggalSensor"" >= (@date1::date AT TIME ZONE 'Asia/Jakarta')
+              AND V.""TanggalSensor"" < ((@date2::date + INTERVAL '1 day') AT TIME ZONE 'Asia/Jakarta')
             ORDER BY V.""TanggalSensor""");
 
     /* =========================================================
@@ -164,14 +164,23 @@ public class EcsController(
         return ok;
     }
 
-    // Tanggal ditulis seperti PDO sqlsrv di APIMyECS ("2026-10-14 08:05:00.000"); biner dilewati.
+    // Tanggal ditulis seperti PDO sqlsrv di APIMyECS ("2026-10-14 08:05:00.000") dan tanpa
+    // penanda zona, jadi nilainya harus jam dinding WIB agar terbaca benar oleh klien.
     private static object? Value(object value) => value switch
     {
         DBNull => null,
-        DateTime d => d.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture),
-        DateTimeOffset d => d.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture),
+        DateTime d => WallClock(d).ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture),
+        DateTimeOffset d => d.ToOffset(TimeSpan.FromHours(7))
+            .ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture),
         byte[] => null,
         string s => s.Trim(),
+        _ => value,
+    };
+
+    private static DateTime WallClock(DateTime value) => value.Kind switch
+    {
+        DateTimeKind.Utc => value.AddHours(7),
+        DateTimeKind.Local => value.ToUniversalTime().AddHours(7),
         _ => value,
     };
 }

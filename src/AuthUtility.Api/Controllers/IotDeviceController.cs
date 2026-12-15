@@ -307,8 +307,8 @@ public class IotDeviceController(
             command.CommandText = IotHistoryPivot.Sql(sort == "asc");
             command.CommandTimeout = 120;
             AddParam(command, "@loggerId", loggerId, DbType.Int32);
-            AddParam(command, "@from", window.From, DbType.DateTime2);
-            AddParam(command, "@to", window.To, DbType.DateTime2);
+            AddParam(command, "@from", IotHistoryPivot.ToWibInstant(window.From), DbType.DateTime);
+            AddParam(command, "@to", IotHistoryPivot.ToWibInstant(window.To), DbType.DateTime);
             AddParam(command, "@aggregation", aggregation, DbType.String);
             AddParam(command, "@aggregationMode", mode.Code, DbType.String);
             AddParam(command, "@offset", ((long)page - 1) * pageSize, DbType.Int64);
@@ -337,22 +337,26 @@ public class IotDeviceController(
             return BadRequest(new { message = "loggerId tidak valid." });
 
         const string sql = """
-            SELECT
-                V."SensorParameterID",
-                V."SensorCode",
-                V."ParameterCode",
-                V."NamaParameter",
-                V."Satuan",
+            SELECT DISTINCT
+                P."SensorParameterID",
+                S."SensorCode",
+                P."ParameterCode",
+                P."NamaParameter",
+                P."OutputUnit" AS "Satuan",
                 C."CategoryCode",
                 C."CategoryName",
                 C."DisplayOrder"
-            FROM "vw_WadLoggerKalibrasi" AS V
-            LEFT JOIN "MstSensorParameter" AS SP
-                ON SP."SensorParameterID" = V."SensorParameterID"
+            FROM "TrnLoggerRawDtl" AS D
+            INNER JOIN "TrnLoggerRawHdr" AS H
+                ON H."RawID" = D."RawID"
+            INNER JOIN "MstSensorParameter" AS P
+                ON P."SensorParameterID" = D."SensorParameterID"
+            INNER JOIN "MstSensor" AS S
+                ON S."SensorID" = P."SensorID"
             LEFT JOIN "MstParameterCategory" AS C
-                ON C."ParameterCategoryID" = SP."ParameterCategoryID"
-            WHERE V."LoggerID" = @loggerId
-            ORDER BY V."SensorCode", V."ParameterCode", V."SensorParameterID";
+                ON C."ParameterCategoryID" = P."ParameterCategoryID"
+            WHERE H."LoggerID" = @loggerId
+            ORDER BY "SensorCode", "ParameterCode", "SensorParameterID";
             """;
 
         try
@@ -549,8 +553,9 @@ public class IotDeviceController(
         if (loggerId <= 0)
             return BadRequest(new { message = "loggerId tidak valid." });
 
+        // Jam acuan harus waktu dinding WIB; DateTime.Now mengikuti zona server.
         var window = period.Resolve(
-            DateTime.Now,
+            DateTime.UtcNow.AddHours(7),
             anchorDate,
             rangeFrom,
             rangeTo);
@@ -601,8 +606,8 @@ public class IotDeviceController(
             cmd.CommandText = sql;
             cmd.CommandTimeout = 120;
             AddParam(cmd, "@loggerId", loggerId, DbType.Int32);
-            AddParam(cmd, "@from", window.From, DbType.DateTime2);
-            AddParam(cmd, "@to", window.To, DbType.DateTime2);
+            AddParam(cmd, "@from", IotHistoryPivot.ToWibInstant(window.From), DbType.DateTime);
+            AddParam(cmd, "@to", IotHistoryPivot.ToWibInstant(window.To), DbType.DateTime);
 
             var payloads = await ReadPayloads(cmd);
             var points = payloads

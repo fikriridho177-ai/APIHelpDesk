@@ -35,10 +35,10 @@ public sealed class WadMonitoringRulesTests
             hasWilayah: false,
             hasPos: true);
 
-        Assert.Contains("FROM dbo.vw_WadMonCurahHujan", sql);
-        Assert.Contains("v.Tanggal >= @startDate", sql);
-        Assert.Contains("v.Tanggal < DATEADD(DAY, 1, @endDate)", sql);
-        Assert.Contains("v.KodePersil = @pos", sql);
+        Assert.Contains("FROM \"vw_WadMonCurahHujan\" AS v", sql);
+        Assert.Contains("v.\"Tanggal\" >= @startDate", sql);
+        Assert.Contains("v.\"Tanggal\" < @endDate::date + INTERVAL '1 day'", sql);
+        Assert.Contains("v.\"KodePersil\" = @pos", sql);
     }
 
     [Fact]
@@ -69,9 +69,9 @@ public sealed class WadMonitoringRulesTests
             hasPos: false,
             isLatestOnly: true);
 
-        Assert.Contains("LEFT JOIN dbo.tblMstTmak AS M ON M.KodeBlok = v.KodeBlok", sql);
-        Assert.Contains("M.KodeWilayah AS wilayah", sql);
-        Assert.Contains("M.KodeWilayah = @wilayah", sql);
+        Assert.Contains("LEFT JOIN \"tblMstTmak\" AS M ON M.\"KodeBlok\" = v.\"KodeBlok\"", sql);
+        Assert.Contains("M.\"KodeWilayah\" AS wilayah", sql);
+        Assert.Contains("M.\"KodeWilayah\" = @wilayah", sql);
     }
 
     [Fact]
@@ -86,8 +86,11 @@ public sealed class WadMonitoringRulesTests
             hasWilayah: false,
             hasPos: false);
 
-        Assert.Contains("CAST(NULL AS bit) AS isOnline", sql);
+        Assert.Contains("CAST(NULL AS boolean) AS isOnline", sql);
         Assert.DoesNotContain("SYSDATETIME", sql);
+        // View harian hanya berisi tanggal; status perangkat dihitung dari waktu terima,
+        // jadi query ini tidak boleh mengklaim online sendiri.
+        Assert.DoesNotContain("now()", sql);
     }
 
     [Theory]

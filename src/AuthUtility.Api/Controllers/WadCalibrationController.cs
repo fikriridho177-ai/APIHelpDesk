@@ -278,7 +278,7 @@ public class WadCalibrationController(
                     COALESCE((SELECT MAX(K0."Versi") FROM "MstKalibrasi" K0
                             WHERE K0."SensorParameterID" = P."SensorParameterID"), 0) + 1,
                     COALESCE(SRC."TipeKalibrasi", 'LINEAR'),
-                    se.start_val, se.end_val, TRUE, @keterangan, @createdBy, now() AT TIME ZONE 'UTC'
+                    se.start_val, se.end_val, TRUE, @keterangan, @createdBy, now()
                 FROM "MstSensor" S
                 INNER JOIN "MstSensorParameter" P ON P."SensorID" = S."SensorID"
                 CROSS JOIN start_end se
@@ -344,8 +344,11 @@ public class WadCalibrationController(
 
             await using (var command = CreateCommand(
                 connection, sql,
-                ("@bulan", start, DbType.DateTime2),
-                ("@bulanSelesai", end, DbType.DateTime2),
+                // Batas periode dikalibrasi mengikuti konvensi yang sudah ada di data:
+                // tengah malam UTC. Dikirim sebagai instan eksplisit supaya tidak
+                // bergeser mengikuti zona waktu koneksi (produksi: America/New_York).
+                ("@bulan", new DateTimeOffset(start, TimeSpan.Zero), DbType.DateTimeOffset),
+                ("@bulanSelesai", new DateTimeOffset(end, TimeSpan.Zero), DbType.DateTimeOffset),
                 ("@loggerId", input.LoggerId.Value, DbType.Int32),
                 ("@keterangan", $"Kalibrasi bulanan {bulan} (nilai disalin dari periode sebelumnya)", DbType.String),
                 ("@createdBy", createdBy, DbType.String)))

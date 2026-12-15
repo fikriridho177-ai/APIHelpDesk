@@ -166,7 +166,10 @@ public static class WadDashboardService
             LEFT JOIN LATERAL
             (
                 SELECT
-                    EXTRACT(EPOCH FROM (now() AT TIME ZONE 'UTC' - H."ReceivedAt"))::INTEGER AS "AgeSeconds",
+                    -- now() - ReceivedAt keduanya timestamptz; "AT TIME ZONE 'UTC'" membuat
+                    -- selisih dihitung memakai zona koneksi server sehingga umur data
+                    -- membengkak beberapa jam dan perangkat tampak STALE/OFFLINE palsu.
+                    EXTRACT(EPOCH FROM (now() - H."ReceivedAt"))::INTEGER AS "AgeSeconds",
                     H."ReceivedAt"
                 FROM "TrnLoggerRawHdr" AS H
                 WHERE H."LoggerID" = L."LoggerID"
@@ -210,10 +213,17 @@ public static class WadDashboardService
         try
         {
             await using var paramCommand = connection.CreateCommand();
+            // Dihitung dari tabel dasar, bukan vw_WadLoggerKalibrasi: view-nya menyusun
+            // kalibrasi per baris detail (dua LATERAL untuk 686 ribu baris) padahal
+            // LEFT JOIN itu tidak mengubah himpunan SensorParameterID yang unik.
+            // Hasil sama (72), waktu turun dari 9,0 detik ke 0,3 detik.
             paramCommand.CommandText = """
-                SELECT COUNT(DISTINCT V."SensorParameterID")
-                FROM "vw_WadLoggerKalibrasi" AS V
-                INNER JOIN "MstLogger" AS L ON L."LoggerID" = V."LoggerID"
+                SELECT COUNT(DISTINCT D."SensorParameterID")
+                FROM "TrnLoggerRawDtl" AS D
+                INNER JOIN "TrnLoggerRawHdr" AS H ON H."RawID" = D."RawID"
+                INNER JOIN "MstLogger" AS L ON L."LoggerID" = H."LoggerID"
+                INNER JOIN "MstSensorParameter" AS P ON P."SensorParameterID" = D."SensorParameterID"
+                INNER JOIN "MstSensor" AS S ON S."SensorID" = P."SensorID"
                 WHERE L."Aktif" = TRUE
                 """;
             paramCommand.CommandTimeout = 60;

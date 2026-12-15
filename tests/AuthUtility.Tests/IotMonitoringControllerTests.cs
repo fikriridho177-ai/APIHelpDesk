@@ -26,7 +26,7 @@ public sealed class IotMonitoringControllerTests
     public void Latest_payload_order_uses_server_receive_time()
     {
         Assert.Equal(
-            "RH.ReceivedAt DESC, RH.RawID DESC",
+            "RH.\"ReceivedAt\" DESC, RH.\"RawID\" DESC",
             IotMonitoringSql.LatestPayloadOrderBy);
     }
 }

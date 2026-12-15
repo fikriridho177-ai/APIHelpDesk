@@ -103,21 +103,33 @@ public sealed class IotHistoryPeriodDefinition
             toDate.ToDateTime(TimeOnly.MinValue));
     }
 
+    /// <summary>
+    /// Batas bucket mengikuti kalender WIB. Instan UTC dipotong pada jam dinding WIB lalu
+    /// dikembalikan sebagai instan UTC, sehingga sehari benar-benar 00:00&ndash;24:00 WIB.
+    /// </summary>
     public DateTime GetBucketStart(DateTime timestamp)
+    {
+        if (timestamp.Kind != DateTimeKind.Utc)
+            return Truncate(timestamp);
+
+        return DateTime.SpecifyKind(Truncate(timestamp.AddHours(7)).AddHours(-7), DateTimeKind.Utc);
+    }
+
+    private DateTime Truncate(DateTime value)
     {
         return AggregationCode switch
         {
             "hour" => new DateTime(
-                timestamp.Year,
-                timestamp.Month,
-                timestamp.Day,
-                timestamp.Hour,
+                value.Year,
+                value.Month,
+                value.Day,
+                value.Hour,
                 0,
                 0),
-            "day" => timestamp.Date,
+            "day" => value.Date,
             "month" => new DateTime(
-                timestamp.Year,
-                timestamp.Month,
+                value.Year,
+                value.Month,
                 1),
             _ => throw new InvalidOperationException(
                 $"Agregasi IoT tidak didukung: {AggregationCode}")
