@@ -9,6 +9,18 @@
 --   Perbaikan kode (ReceivedAt + CreatedDate ikut maju) sudah menyusul; skrip ini hanya
 --   untuk menambal histori yang masih bisa diambil.
 --
+-- BUKTI (diukur 2026-12-15 ~11:07 WIB, SELECT saja)
+--   RawID 114000 logger 1 : TanggalSensor 12-15 10:05 WIB, ReceivedAt 12-14 22:04 WIB,
+--                           PayloadRaw."ts" "2026-12-15 10:05:00", SOLAR ~495 W/m2.
+--   Waktu terima tidak ikut maju karena branch "updated" tidak menyentuhnya, sedangkan
+--   PayloadRaw ditimpa pembacaan pagi 12-15. Karena itu isinya siang padahal barisnya
+--   lahir tengah malam: baris lahir 12-14 22:04 untuk slot 22:05, lalu slot itu ditafsirkan
+--   sebagai 12-15 10:05 oleh pembacaan asli pagi (karena +12 jam masih tertinggal pada
+--   TanggalSensor) -> content lama hilang, tanpa baris baru.
+--   Dari 31 baris pada RawID 114000-114030, 27 memenuhi tanda itu: logger 1/2/3 tujuh-tujuh,
+--   logger 4/6/7/9 satu-satu, logger 13 dua. Hanya 9 (logger 1 + 13) yang punya padanan di
+--   TrnIotDeviceReport, jadi selebihnya tidak bisa dibangun ulang.
+--
 -- SUMBER
 --   TrnIotDeviceReport (jalur control plane MQTT bridge) menyimpan payload telemetri apa
 --   adanya dan belum dipangkas, termasuk jejak 12-14 malam:
