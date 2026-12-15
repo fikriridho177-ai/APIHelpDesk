@@ -292,9 +292,11 @@ public sealed class LegacyLoggerDataStore(
 
                 await using var update = connection.CreateCommand();
                 update.Transaction = transaction;
+                // Header lama bisa menampung pembacaan berikutnya (kunci LoggerID+TanggalSensor),
+                // jadi waktu terima harus ikut maju: AgeSeconds di panel pemantauan dihitung dari sini.
                 update.CommandText = """
                     UPDATE "TrnLoggerRawHdr"
-                    SET "Ket" = @Ket, "PayloadRaw" = @PayloadRaw
+                    SET "Ket" = @Ket, "PayloadRaw" = @PayloadRaw, "ReceivedAt" = NOW()
                     WHERE "RawID" = @RawID
                     """;
                 AddParam(update, "@RawID", rawId);
@@ -389,7 +391,8 @@ public sealed class LegacyLoggerDataStore(
                 update.Transaction = transaction;
                 update.CommandText = """
                     UPDATE "TrnLoggerRawDtl"
-                    SET "RawValue" = @RawValue, "RawText" = @RawText, "StatusData" = @StatusData
+                    SET "RawValue" = @RawValue, "RawText" = @RawText, "StatusData" = @StatusData,
+                        "CreatedDate" = NOW()
                     WHERE "RawDtlID" = @RawDtlID
                     """;
                 AddParam(update, "@RawDtlID", rawDtlId);
