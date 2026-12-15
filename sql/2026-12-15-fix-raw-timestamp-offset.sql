@@ -132,7 +132,7 @@ COMMIT;
 -- Sisa baris yang masih "masa depan": jam perangkat belum disinkron, tidak ada acuan
 -- benar di payload, jadi sengaja dibiarkan dan ditangani lewat penyelarasan RTC.
 SELECT "LoggerID", count(*)::int AS jumlah,
-       min("TanggalSensor") AS paling_baru, max("ReceivedAt") AS terima_terakhir
+       min("TanggalSensor") AS sensor_terlama, max("ReceivedAt") AS terima_terakhir
 FROM "TrnLoggerRawHdr"
 WHERE "TanggalSensor" > "ReceivedAt" + INTERVAL '15 minutes'
 GROUP BY "LoggerID" ORDER BY 2 DESC;
@@ -143,3 +143,22 @@ SELECT "LoggerID", count(*)::int AS jumlah,
        max(EXTRACT(EPOCH FROM ("TanggalSensor" - "ReceivedAt"))/60)::int AS menit_maks
 FROM "TrnLoggerRawHdr"
 GROUP BY "LoggerID" ORDER BY 1;
+
+-- =========================================================
+-- 5. Catatan eksekusi
+-- =========================================================
+-- Dijalankan di helpdeskasd (produksi, PostgreSQL 14.20) 2026-12-15 ~10:40 WIB,
+-- ON_ERROR_STOP=1, setelah pg_dump -Fc .tmp-uji/backups/helpdeskasd_pre-tsfix_2026-12-15_1040.dump
+-- (9,1 MB, 809 objek, 95.065 baris TrnLoggerRawHdr sebelum update).
+--   Pratinjau target 5.583 baris (bukan 5.270: baris +12 jam terus bertambah sampai
+--   deploy penulis 2026-12-15 ~10:03 WIB). Logger 1/2/3 = 1.435/1.418/1.424 baris dan
+--   4/6/7/9 = 240 baris masing-masing pada geseran -12 jam; logger 13 = 346 baris
+--   (-12 s/d -7 jam, jejak sesi UTC). UPDATE 5583 pada header, UPDATE 0 pada status.
+--   "UPDATE 0" pada TrnLoggerStatus benar: "Tanggal" sudah berada di 10:30-10:35 WIB
+--   karena ditulis ulang oleh baris pasca-deploy, bukan bawaan +12 jam.
+--   Sisa 29 baris masa depan: 27 di RawID 114000-114030 (diterima 12-14 22:04-22:35 WIB
+--   tapi ts payload-nya sendiri 12-15 10:05-10:35) dan 2 di luar jendela 13 jam.
+--   Pulau 27 baris itu tidak bisa dipulihkan dari payload (sensor == ts), jadi butuh
+--   keputusan terpisah: digeser -12 jam agar kontinyu dengan tetangganya, atau dibiarkan.
+-- Setelah jalan, 100% baris 12-14 00:00 s/d 12-15 10:59 WIB memiliki sensor == ts payload
+-- dan 0 baris lagi yang maju 12 jam. Predicate tidak cocok lagi, skrip aman dipakai ulang.
