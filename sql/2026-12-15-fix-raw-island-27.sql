@@ -1,6 +1,11 @@
 -- Perbaikan lanjutan 2026-12-15-fix-raw-timestamp-offset.sql: 27 baris "pulau" di
 -- RawID 114000-114030 (diterima 2026-12-14 22:04-22:35 WIB, TanggalSensor 12-15 10:05-10:35).
 --
+-- TIDAK LAGI VALID - sudah dijalankan 2026-12-15 ~10:46 WIB lalu DIBATALKAN oleh
+-- 2026-12-15-revert-raw-island-27.sql di hari yang sama. Asumsi dasarnya (jam pengirim
+-- melompat +12 jam) terbantahkan oleh isi payload: SOLAR 180-495 W/m2 dan TEMPERATURE
+-- 32-34 C pada jam yang seharusnya 22:05 malam. Jangan dijalankan lagi.
+--
 -- Skrip utama tidak menyentuh baris ini karena acuan PayloadRaw."ts" justru SAMA dengan
 -- nilai tersimpan (selisih < 5 detik): jam sumber data yang melompat +12 jam selama ~31 menit,
 -- bukan konvensi penulisan zona yang salah. Buktinya kontinyuitas di sekitarnya:
