@@ -206,3 +206,22 @@ GROUP BY "LoggerID" ORDER BY "LoggerID";
 -- DELETE FROM "TrnLoggerRawHdr"
 --   WHERE "Ket" = 'PULIH SQL 2026-12-15 (sumber TrnIotDeviceReport)';
 -- COMMIT;
+
+-- ============================================================================
+-- CATATAN EKSEKUSI
+--   Dijalankan di helpdeskasd (produksi, PostgreSQL 14.20) 2026-12-15 ~11:15 WIB,
+--   ON_ERROR_STOP=1, setelah pg_dump -Fc .tmp-uji/backups/
+--   pre-pulih-12-14-malam_2026-12-15_1114.dump (7,39 MB, TABLE DATA untuk
+--   TrnLoggerRawHdr dan TrnLoggerRawDtl keduanya ada di dalam arsip).
+--   Hasil: INSERT 9 header (RawID 114684-114692) dan INSERT 32 detail, COMMIT, EXIT=0.
+--     logger 1  AWLC-PKB-001 -> 22:05, 22:10, 22:15, 22:20, 22:25, 22:30, 22:35 (4 detail)
+--     logger 13 AWLC-PKB-002 -> 22:05:09, 22:35:06 (2 detail)
+--   Jendela 12-14 22:00-22:59 setelahnya: logger 1 jadi 12 baris penuh tiap 5 menit,
+--   logger 13 jadi 9 baris mengikuti publish perangkat, duplikat (LoggerID, TanggalSensor)
+--   nol. vw_WadLoggerKalibrasi memberi StatusKalibrasi 'OK' dengan NilaiKalibrasi
+--   bukan NULL untuk semua slot tambalan, dan rumusnya sama dengan baris tetangga
+--   (SCALE -1, OFFSET 36.04), jadi tidak ada pola baru yang masuk.
+--   Yang tetap hilang dan tidak bisa dipulihkan: logger 2 dan 3 masing-masing 22:05-22:35
+--   (7 slot) serta logger 4/6/7/9 pada 22:30 - mereka masuk lewat HTTP, tidak ada salinan.
+-- ============================================================================
+
