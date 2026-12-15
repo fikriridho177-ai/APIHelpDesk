@@ -49,6 +49,33 @@ public sealed class LegacyLoggerDataStore(
     MyKTTATestDbContext db,
     ILogger<LegacyLoggerDataStore> logger)
 {
+    // Sentinel perangkat masuk sebagai angka yang "sah" (StatusData tetap OK), sedangkan
+    // vw_WadLoggerDaily dan vw_WadLoggerKalibrasi menghitung Min/Rata/Max langsung dari
+    // RawValue tanpa melihat StatusData. Batas di bawah adalah rentang fisik per kode
+    // parameter; nilai di luarnya dianggap bukan pengukuran.
+    private static readonly IReadOnlyDictionary<string, (decimal Min, decimal Max)> PlausibleRange =
+        new Dictionary<string, (decimal Min, decimal Max)>(StringComparer.OrdinalIgnoreCase)
+        {
+            // Riser ultrasonik < 2,5 m: tanpa gema JSN-SR04T melaporkan 284-417 cm.
+            ["TMAK_DISTANCE"] = (-20m, 250m),
+            // Di bawah derau termal tidak ada sinyal LoRa yang nyata; perangkat kirim -999.
+            ["LPA_RSSI"] = (-200m, 0m),
+            // 300 tip/5 menit = 60 mm; lompatan counter setelah reset mencapai 1748 tip.
+            ["RAIN_TIP"] = (0m, 300m),
+        };
+
+    /// <summary>
+    /// Mengembalikan batas yang dilanggar ("250" atau "-200") bila nilai berada di luar
+    /// rentang fisik parameter, atau null bila wajar.
+    /// </summary>
+    public static string? ViolationOfPlausibleRange(string parameterCode, decimal value)
+    {
+        if (!PlausibleRange.TryGetValue(parameterCode, out var range)) return null;
+        if (value < range.Min) return range.Min.ToString(CultureInfo.InvariantCulture);
+        if (value > range.Max) return range.Max.ToString(CultureInfo.InvariantCulture);
+        return null;
+    }
+
     public async Task<LegacyIngestOutcome?> SaveAsync(
         LegacySaveRequest request,
         DateTime sensorTime,
@@ -150,6 +177,21 @@ public sealed class LegacyLoggerDataStore(
                     30) ?? "UNKNOWN";
 
                 var (rawNumeric, rawText) = ParseRawValue(rawValue);
+
+                var pelanggaran = rawNumeric is null
+                    ? null
+                    : ViolationOfPlausibleRange(parameterCode, rawNumeric.Value);
+
+                if (pelanggaran is not null)
+                {
+                    logger.LogWarning(
+                        "Ingest legacy {LoggerCode}: {ParameterCode} {Value} melewati batas {Batas}, disimpan tanpa nilai.",
+                        loggerCode, parameterCode, rawNumeric!.Value, pelanggaran);
+
+                    rawText = Truncate($"OUT_OF_RANGE:{rawNumeric.Value.ToString(CultureInfo.InvariantCulture)}", 250);
+                    rawNumeric = null;
+                    statusData = "OUT_OF_RANGE";
+                }
 
                 await UpsertRawDetail(
                     connection,
