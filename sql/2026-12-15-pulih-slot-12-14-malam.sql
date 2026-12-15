@@ -193,3 +193,16 @@ SELECT "LoggerID", count(*)::int AS baris,
 FROM "TrnLoggerRawHdr"
 WHERE "TanggalSensor" >= '2026-12-14 22:00:00+07' AND "TanggalSensor" < '2026-12-14 23:00:00+07'
 GROUP BY "LoggerID" ORDER BY "LoggerID";
+
+-- ============================================================================
+-- ROLLBACK — hanya kalau perlu dibatalkan. Menarget penanda Ket, jadi tidak akan
+-- pernah menyentuh baris tulisan bridge. Detail lebih dulu karena FK ke header.
+-- ============================================================================
+-- BEGIN;
+-- DELETE FROM "TrnLoggerRawDtl" d
+--   USING "TrnLoggerRawHdr" h
+--   WHERE d."RawID" = h."RawID"
+--     AND h."Ket" = 'PULIH SQL 2026-12-15 (sumber TrnIotDeviceReport)';
+-- DELETE FROM "TrnLoggerRawHdr"
+--   WHERE "Ket" = 'PULIH SQL 2026-12-15 (sumber TrnIotDeviceReport)';
+-- COMMIT;
