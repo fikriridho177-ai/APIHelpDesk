@@ -87,11 +87,15 @@ WHERE "Id" = 82 AND "Code" = 'MONITORING_SENSOR_VENDOR'
 -- ----------------------------------------------------------------------------
 -- 4. Menu 144 "Riwayat & Mutu Data" berhenti sebagai pintu sendiri.
 --    Isinya sudah diserap 82; kodenya tidak dipakai halaman mana pun sebagai
---    gerbang baca, jadi dinonaktifkan aman.
+--    gerbang baca, jadi dinonaktifkan aman. Rutenya ikut dipindah ke alamat
+--    gabungan supaya tidak ada baris yang masih menunjuk halaman mati — kalau
+--    nanti diaktifkan lagi, ia mendarat di "Data & Grafik", bukan 404 frontend.
 -- ----------------------------------------------------------------------------
 UPDATE "UtlMenu"
-SET "Active" = FALSE, "UpdatedBy" = 'Fikri', "UpdatedAt" = now()
-WHERE "Id" = 144 AND "Code" = 'RIWAYAT_DATA_SENSOR' AND "Active" IS TRUE;
+SET "Active" = FALSE,
+    "Route" = '/iot-management/data-grafik',
+    "UpdatedBy" = 'Fikri', "UpdatedAt" = now()
+WHERE "Id" = 144 AND "Code" = 'RIWAYAT_DATA_SENSOR';
 
 -- ----------------------------------------------------------------------------
 -- 5. Verifikasi dalam transaksi: pohon anak 78 sesudah perubahan.
@@ -123,8 +127,13 @@ FROM "UtlMenu" m WHERE m."Id" = 78 OR m."ParentId" = 78 ORDER BY m."SortOrder";
 -- ============================================================================
 -- CATATAN VERIFIKASI
 -- ============================================================================
--- KERING JALAN: belum dijalankan. Ganti COMMIT; menjadi ROLLBACK; lalu jalankan
--- dengan ON_ERROR_STOP=1 sebelum menulis apa pun ke production.
+-- KERING JALAN: SUDAH 2026-12-16 (COMMIT -> ROLLBACK, ON_ERROR_STOP=1).
+--   Hasil nyata di dalam transaksi: 4 UPDATE (78, 81, 82, 144), sisaAlamatLama
+--   = 0, pohon "sesudah" menunjukkan Portal IoT / Manajemen Perangkat /
+--   Data & Grafik (/iot-management/data-grafik) dan 144 Active = f.
+--   Setelah ROLLBACK, laporan "pohon_akhir" masih menampilkan nama lama
+--   (Manajemen IoT, Perangkat & Logger, Monitoring Sensor, 144 aktif) —
+--   bukti tidak ada satu baris pun yang tersimpan.
 --
 -- ASLI DIJALANKAN: belum. Isi catatan ini dengan hasil nyata (jumlah UPDATE,
 -- waktu, dan pohon_akhir) setelah eksekusi disetujui.

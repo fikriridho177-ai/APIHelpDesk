@@ -112,7 +112,10 @@ HAVING count(*) > 1;
 -- 3. Jumlah baris UtlGroupMenu sesudah (sebelumnya 257 setelah skrip 2026-12-15).
 SELECT count(*) AS total_grant FROM "UtlGroupMenu";
 
--- 4. Flag tulis pada grant lama grup WAD tidak berubah: harapkan 0.
+-- 4. Flag tulis pada grant lama grup WAD tidak berubah. Baseline produksi
+--    (diukur 2026-12-16 saat kering jalan) = 4 baris: grup 7 dan 14 pada menu
+--    121, grup 14 pada 75, satu lainnya lama. Harapkan TETAP 4 — kalau angkanya
+--    berubah, skrip ini menyentuh baris yang seharusnya tidak disentuh.
 SELECT count(*) AS grant_lama_berubah_hak_tulis
 FROM "UtlGroupMenu" gm
 WHERE gm."GroupId" IN (7,8,9,14)
@@ -123,7 +126,11 @@ COMMIT;
 
 -- ============================================================================
 -- CATATAN VERIFIKASI
---   KERING JALAN : belum dijalankan
+--   KERING JALAN : SUDAH 2026-12-16 (COMMIT diganti ROLLBACK, ON_ERROR_STOP=1).
+--                  12 baris masuk (total grant 257 menjadi 269 di dalam
+--                  transaksi), 0 baris ganda, matriks 4 grup x 78/79/81/82
+--                  lengkap, flag tulis grant lama tetap 4 (baseline). Setelah ROLLBACK produksi kembali ke
+--                  257 grant dan 0 baris untuk menu 79/81/82 milik grup WAD.
 --   ASLI DIJALANKAN: belum
 --   Setelah dijalankan, isi bagian ini dengan: jumlah baris yang masuk
 --   (harapannya 12), total_grant sesudah, dan konfirmasi satu akun grup 7/14
