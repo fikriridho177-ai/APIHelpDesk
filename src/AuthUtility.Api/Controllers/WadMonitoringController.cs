@@ -20,6 +20,17 @@ public class WadMonitoringController(
     ILogger<WadMonitoringController> logger
 ) : ControllerBase
 {
+    // Kode hak yang dipindahkan dari EcsController saat Portal WAD dihapus 2026-12-16.
+    // Daftarnya sengaja tidak berubah: halaman IoT yang memakai endpoint ini (Kalender
+    // Pengamatan, Detail Manual) tetap berpintu menu WAD_ECS_* yang sama seperti sebelumnya.
+    public static readonly string[] MenuCodes =
+    {
+        "WAD_ECS_DASHBOARD", "WAD_ECS_STASIUN", "WAD_ECS_MONITOR_CH", "WAD_ECS_DATA_HISTORIS", "WAD_ECS_KALENDER_CH",
+        "WAD_ECS_PETA", "WAD_ECS_CURAH_HUJAN", "WAD_ECS_TMAK", "WAD_ECS_KELEMBAPAN",
+        "WAD_ECS_PENGAMATAN_AIR", "WAD_ECS_SUBSIDEN_GAMBUT", "WAD_ECS_LAHAN_TERGENANG", "WAD_ECS_PROJEK",
+        "WAD_ECS_PERANGKAT", "WAD_ECS_DEVICE_MANAGEMENT",
+    };
+
     [HttpGet]
     public async Task<IActionResult> Get(
         [FromQuery] string? parameter,
@@ -123,7 +134,7 @@ public class WadMonitoringController(
 
     private async Task<bool> HasAccess()
     {
-        foreach (var code in EcsController.MenuCodes)
+        foreach (var code in MenuCodes)
         {
             if (await permissions.HasPermissionAsync(User, code, MenuPermission.Read)) return true;
         }

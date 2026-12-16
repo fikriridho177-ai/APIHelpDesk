@@ -2,19 +2,18 @@ using System.Security.Claims;
 using System.Text.Json;
 using AuthUtility.Api.Controllers;
 using AuthUtility.Api.Gis;
-using AuthUtility.Api.Wad;
 using AuthUtility.Application.DTOs.Security;
 using AuthUtility.Application.Interfaces;
 using AuthUtility.Domain.Entities;
 using AuthUtility.Infrastructure.Data;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AuthUtility.Tests;
 
+// Identitas persil di sisi master GIS. Uji alur tulis WAD (sipon & lahan tergenang)
+// ikut dihapus 2026-12-16 bersama endpointnya; aturan resolusi kode→master tetap
+// dijaga lewat perilaku sinkronisasi dan pencarian persil di bawah ini.
 public class WadPersilIdentityTests
 {
     private static AppDbContext Database() => new(new DbContextOptionsBuilder<AppDbContext>()
@@ -27,151 +26,6 @@ public class WadPersilIdentityTests
         Id = id, Sumber = sumber, KodePersil = kode, Komoditas = komoditas,
         NamaPersil = nama, Aktif = aktif, SyncedAt = DateTime.UtcNow, CreatedAt = DateTime.UtcNow,
     };
-
-    private static WadOperationsController Controller(AppDbContext db) =>
-        new(db, null!, new AllowAllPermissions(), new ConfigurationBuilder().Build(), null!,
-            NullLogger<WadOperationsController>.Instance)
-        {
-            ControllerContext = new ControllerContext
-            {
-                HttpContext = new DefaultHttpContext
-                {
-                    User = new ClaimsPrincipal(new ClaimsIdentity(
-                        new[] { new Claim(ClaimTypes.NameIdentifier, "17") }, "test")),
-                },
-            },
-        };
-
-    private static WadSiponInput Sipon(string? persil, long? masterId = null) => new(
-        persil, null, null, DateOnly.FromDateTime(DateTime.UtcNow), "B",
-        null, null, null, null, Array.Empty<string>(), null, masterId);
-
-    private static WadLahanInput Lahan(string? persil, long? masterId = null) => new(
-        persil, null, null, DateOnly.FromDateTime(DateTime.UtcNow), "LP",
-        null, null, null, null, null, masterId);
-
-    private static string Message(IActionResult result)
-    {
-        var bad = Assert.IsType<BadRequestObjectResult>(result);
-        return JsonSerializer.Serialize(bad.Value);
-    }
-
-    [Fact]
-    public async Task Sipon_AmbiguousCodeWithoutId_IsRejectedWithoutPickingSource()
-    {
-        await using var db = Database();
-        db.PersilMasters.AddRange(
-            Master(1, "GHS_KELAPA", "08-02"),
-            Master(2, "GHS_NANAS", "08-02", "NANAS"));
-        await db.SaveChangesAsync();
-
-        var message = Message(await Controller(db).CreateSipon(Sipon("08-02"), default));
-
-        Assert.Contains("lebih dari satu", message);
-        Assert.Contains("GHS_KELAPA", message);
-        Assert.Contains("GHS_NANAS", message);
-        Assert.Empty(db.WadSiponInspections);
-    }
-
-    [Fact]
-    public async Task Sipon_ExplicitId_StoresCanonicalCodeAndReference()
-    {
-        await using var db = Database();
-        db.PersilMasters.AddRange(
-            Master(1, "GHS_KELAPA", "08-02"),
-            Master(2, "GHS_NANAS", "08-02", "NANAS"));
-        await db.SaveChangesAsync();
-
-        var result = Assert.IsType<OkObjectResult>(
-            await Controller(db).CreateSipon(Sipon(null, masterId: 2), default));
-        var dto = Assert.IsType<WadSiponRecordDto>(result.Value);
-
-        Assert.Equal("08-02", dto.Persil);
-        Assert.Equal(2, dto.PersilMasterId);
-        var row = Assert.Single(db.WadSiponInspections);
-        Assert.Equal(2, row.PersilMasterId);
-    }
-
-    [Fact]
-    public async Task Sipon_TextMismatchWithId_IsRejected()
-    {
-        await using var db = Database();
-        db.PersilMasters.Add(Master(1, "GHS_KELAPA", "P01"));
-        await db.SaveChangesAsync();
-
-        var message = Message(await Controller(db).CreateSipon(Sipon("P02", masterId: 1), default));
-        Assert.Contains("tidak cocok", message);
-        Assert.Empty(db.WadSiponInspections);
-    }
-
-    [Fact]
-    public async Task Sipon_UnknownOrInactiveId_IsRejected()
-    {
-        await using var db = Database();
-        db.PersilMasters.Add(Master(1, "GHS_KELAPA", "P01", aktif: false));
-        await db.SaveChangesAsync();
-
-        var controller = Controller(db);
-        Assert.Contains("tidak ditemukan", Message(await controller.CreateSipon(Sipon(null, masterId: 99), default)));
-        Assert.Contains("tidak ditemukan", Message(await controller.CreateSipon(Sipon(null, masterId: 1), default)));
-        Assert.Empty(db.WadSiponInspections);
-    }
-
-    [Fact]
-    public async Task Sipon_LegacyUniqueCode_StillWorksAndResolvesReference()
-    {
-        await using var db = Database();
-        db.PersilMasters.Add(Master(7, "MYPAD_KELAPA", "P01"));
-        await db.SaveChangesAsync();
-
-        var result = Assert.IsType<OkObjectResult>(await Controller(db).CreateSipon(Sipon("p01"), default));
-        var dto = Assert.IsType<WadSiponRecordDto>(result.Value);
-        Assert.Equal("p01", dto.Persil);
-        Assert.Equal(7, dto.PersilMasterId);
-    }
-
-    [Fact]
-    public async Task Sipon_EmptyMaster_KeepsLegacyBehaviourWithoutReference()
-    {
-        await using var db = Database();
-
-        var result = Assert.IsType<OkObjectResult>(await Controller(db).CreateSipon(Sipon("BEBAS-1"), default));
-        var dto = Assert.IsType<WadSiponRecordDto>(result.Value);
-        Assert.Equal("BEBAS-1", dto.Persil);
-        Assert.Null(dto.PersilMasterId);
-    }
-
-    [Fact]
-    public async Task Sipon_UnknownCode_IsRejected()
-    {
-        await using var db = Database();
-        db.PersilMasters.Add(Master(1, "GHS_KELAPA", "P01"));
-        await db.SaveChangesAsync();
-
-        Assert.Contains("tidak ada di master", Message(await Controller(db).CreateSipon(Sipon("X-99"), default)));
-    }
-
-    [Fact]
-    public async Task Lahan_ExplicitId_StoresReference_AndOldRowsStayReadable()
-    {
-        await using var db = Database();
-        db.PersilMasters.Add(Master(3, "RSTM_KELAPA", "K-1"));
-        db.WadFloodedLandObservations.Add(new WadFloodedLandObservation
-        {
-            Id = 50, Persil = "LAMA-TANPA-ID", Kondisi = "LP",
-            Tanggal = DateOnly.FromDateTime(DateTime.UtcNow), CreatedBy = "lama",
-        });
-        await db.SaveChangesAsync();
-
-        var controller = Controller(db);
-        var created = Assert.IsType<OkObjectResult>(await controller.CreateLahanTergenang(Lahan("K-1", masterId: 3), default));
-        var dto = Assert.IsType<WadLahanRecordDto>(created.Value);
-        Assert.Equal(3, dto.PersilMasterId);
-
-        var list = Assert.IsType<OkObjectResult>(await controller.GetLahanTergenang(default));
-        var response = Assert.IsType<WadLahanResponse>(list.Value);
-        Assert.Contains(response.Items, x => x.Persil == "LAMA-TANPA-ID" && x.PersilMasterId == null);
-    }
 
     [Fact]
     public async Task PersilSearch_ShowsEveryCandidateForAmbiguousCode()
