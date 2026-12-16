@@ -135,6 +135,15 @@ FROM "UtlMenu" m WHERE m."Id" = 78 OR m."ParentId" = 78 ORDER BY m."SortOrder";
 --   (Manajemen IoT, Perangkat & Logger, Monitoring Sensor, 144 aktif) —
 --   bukti tidak ada satu baris pun yang tersimpan.
 --
--- ASLI DIJALANKAN: belum. Isi catatan ini dengan hasil nyata (jumlah UPDATE,
--- waktu, dan pohon_akhir) setelah eksekusi disetujui.
+-- ASLI DIJALANKAN: SUDAH 2026-12-16 16:13:08 WIB (kolom UpdatedAt), ON_ERROR_STOP=1, COMMIT.
+--   4 UPDATE (78, 81, 82, 144) dan sisaAlamatLama = 0. Keadaan pasca-COMMIT yang
+--   dibaca dari query terpisah:
+--     78  MANAGEMEN_IOT            "Portal IoT"            /iot-management               Active t
+--     81  DAFTAR_PERANGKAT         "Manajemen Perangkat"   /iot-management/daftar-perangkat t
+--     82  MONITORING_SENSOR_VENDOR "Data & Grafik"         /iot-management/data-grafik   t
+--     144 RIWAYAT_DATA_SENSOR      "Riwayat & Mutu Data"   /iot-management/data-grafik   f
+--   Kode menu sengaja tidak diubah: backend dan frontend mengunci gerbang baca
+--   pada "Code", bukan "Name" maupun "Route".
+--   Backup sebelum: .tmp-uji/backups/iot-menu-before-2026-12-16.csv
+--   Rollback: sql/2026-12-16-iot-menu-consistency-rollback.sql
 -- ============================================================================

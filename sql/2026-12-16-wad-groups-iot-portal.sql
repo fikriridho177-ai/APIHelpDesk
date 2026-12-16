@@ -126,13 +126,20 @@ COMMIT;
 
 -- ============================================================================
 -- CATATAN VERIFIKASI
---   KERING JALAN : SUDAH 2026-12-16 (COMMIT diganti ROLLBACK, ON_ERROR_STOP=1).
---                  12 baris masuk (total grant 257 menjadi 269 di dalam
---                  transaksi), 0 baris ganda, matriks 4 grup x 78/79/81/82
---                  lengkap, flag tulis grant lama tetap 4 (baseline). Setelah ROLLBACK produksi kembali ke
---                  257 grant dan 0 baris untuk menu 79/81/82 milik grup WAD.
---   ASLI DIJALANKAN: belum
---   Setelah dijalankan, isi bagian ini dengan: jumlah baris yang masuk
---   (harapannya 12), total_grant sesudah, dan konfirmasi satu akun grup 7/14
---   melihat "Manajemen IoT" di navbar setelah login ulang.
+--   KERING JALAN : SUDAH 2026-12-16 (COMMIT diganti ROLLBACK, ON_ERROR_STOP=1);
+--                  0 baris tertinggal setelah rollback (produksi kembali 257).
+--   ASLI DIJALANKAN: SUDAH 2026-12-16, ON_ERROR_STOP=1, sampai COMMIT.
+--                  12 baris masuk dengan Id 584-595; total "UtlGroupMenu"
+--                  257 -> 269. Verifikasi pasca-COMMIT (query terpisah, di luar
+--                  transaksi): 12 baris tepat dengan CanView+CanRead TRUE dan
+--                  kelima flag lain FALSE, 0 baris ganda, hak tulis grant lama
+--                  tetap 4. Peta baca per grup atas subtree 78 yang Active:
+--                    7  MANAGER_WAD     78,79,81,82,121,122
+--                    8  ADMIN_WAD       78,79,81,82,121
+--                    9  STAFF_WAD       78,79,81,82,121
+--                    14 WAD_AKSES_PENUH 78,79,81,82,121,122
+--                  Backup sebelum: .tmp-uji/backups/utlgroupmenu-wad-before-2026-12-16.csv (73 baris).
+--                  BELUM diverifikasi: konfirmasi visual satu akun grup 7/14
+--                  bahwa "Manajemen IoT" muncul di navbar — permission service
+--                  membaca grant saat sesi dibuat, jadi wajib logout-login.
 -- ============================================================================
