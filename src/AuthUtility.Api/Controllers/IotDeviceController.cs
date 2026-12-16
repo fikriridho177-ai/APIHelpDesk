@@ -148,6 +148,8 @@ public class IotDeviceController(
     // =====================================================
     // GET /api/iot/devices/3/history?take=20
     // GET /api/iot/devices/3/history?take=20&format=detail
+    // GET /api/iot/devices/3/history?take=200&format=detail&from=yyyy-MM-ddTHH:mm&to=yyyy-MM-ddTHH:mm
+    // GET /api/iot/devices/3/history?take=200&offset=200&format=detail
     // GET /api/iot/devices/3/history?period=day|week|month|year
     // GET /api/iot/devices/3/history?period=day|week|month|year&anchorDate=yyyy-MM-dd
     // GET /api/iot/devices/3/history?period=week&from=yyyy-MM-ddTHH:mm&to=yyyy-MM-ddTHH:mm
@@ -157,6 +159,7 @@ public class IotDeviceController(
     public async Task<IActionResult> GetHistory(
         int loggerId,
         [FromQuery] int take = 20,
+        [FromQuery] int offset = 0,
         [FromQuery] string format = "compact",
         [FromQuery] string? period = null,
         [FromQuery] string? anchorDate = null,
@@ -202,51 +205,20 @@ public class IotDeviceController(
                 parsedAnchorDate = requestedAnchorDate;
             }
 
-            var hasFrom = fromValue is not null;
-            var hasTo = toValue is not null;
-            if (hasFrom != hasTo)
+            var rangeError = TryParseWibRange(
+                fromValue,
+                toValue,
+                out var parsedFrom,
+                out var parsedTo);
+            if (rangeError is not null)
+                return rangeError;
+
+            if (parsedFrom is not null && parsedAnchorDate.HasValue)
             {
                 return BadRequest(new
                 {
-                    message = "from dan to harus diisi bersama."
+                    message = "Gunakan anchorDate atau from dan to."
                 });
-            }
-
-            DateTime? parsedFrom = null;
-            DateTime? parsedTo = null;
-            if (hasFrom)
-            {
-                if (parsedAnchorDate.HasValue)
-                {
-                    return BadRequest(new
-                    {
-                        message = "Gunakan anchorDate atau from dan to."
-                    });
-                }
-
-                if (!IotHistoryPeriodDefinition.TryParseRangeDateTime(
-                        fromValue,
-                        out var requestedFrom) ||
-                    !IotHistoryPeriodDefinition.TryParseRangeDateTime(
-                        toValue,
-                        out var requestedTo))
-                {
-                    return BadRequest(new
-                    {
-                        message = "from dan to harus berformat yyyy-MM-ddTHH:mm."
-                    });
-                }
-
-                if (requestedFrom >= requestedTo)
-                {
-                    return BadRequest(new
-                    {
-                        message = "from harus lebih kecil dari to."
-                    });
-                }
-
-                parsedFrom = requestedFrom;
-                parsedTo = requestedTo;
             }
 
             return await GetPeriodHistory(
@@ -258,7 +230,61 @@ public class IotDeviceController(
                 requestedAggregationMode);
         }
 
-        return await GetPayloads(loggerId, take, format, false);
+        var rawRangeError = TryParseWibRange(
+            fromValue,
+            toValue,
+            out var rawFrom,
+            out var rawTo);
+        if (rawRangeError is not null)
+            return rawRangeError;
+
+        return await GetPayloads(loggerId, take, format, false, rawFrom, rawTo, offset);
+    }
+
+    /// <summary>
+    /// from/to waktu dinding WIB (yyyy-MM-ddTHH:mm). Mengembalikan BadRequest
+    /// bila invalid, null bila lolos atau rentang tidak diisi.
+    /// </summary>
+    private IActionResult? TryParseWibRange(
+        string? fromValue,
+        string? toValue,
+        out DateTime? parsedFrom,
+        out DateTime? parsedTo)
+    {
+        parsedFrom = null;
+        parsedTo = null;
+
+        var hasFrom = fromValue is not null;
+        var hasTo = toValue is not null;
+
+        if (hasFrom != hasTo)
+            return BadRequest(new { message = "from dan to harus diisi bersama." });
+
+        if (!hasFrom)
+            return null;
+
+        if (!IotHistoryPeriodDefinition.TryParseRangeDateTime(
+                fromValue,
+                out var requestedFrom) ||
+            !IotHistoryPeriodDefinition.TryParseRangeDateTime(
+                toValue,
+                out var requestedTo))
+        {
+            return BadRequest(new
+            {
+                message = "from dan to harus berformat yyyy-MM-ddTHH:mm."
+            });
+        }
+
+        if (requestedFrom >= requestedTo)
+        {
+            return BadRequest(new { message = "from harus lebih kecil dari to." });
+        }
+
+        parsedFrom = requestedFrom;
+        parsedTo = requestedTo;
+
+        return null;
     }
 
     [HttpGet("{loggerId:int}/history/pivot")]
@@ -414,15 +440,18 @@ public class IotDeviceController(
         int loggerId,
         int take,
         string? format,
-        bool latest)
+        bool latest,
+        DateTime? from = null,
+        DateTime? to = null,
+        int offset = 0)
     {
         if (!await HasAccess()) return Forbid();
 
-        if (loggerId <= 0 || take < 1 || take > 100)
+        if (loggerId <= 0 || take < 1 || take > 500 || offset < 0)
         {
             return BadRequest(new
             {
-                message = "loggerId tidak valid atau take di luar 1-100."
+                message = "loggerId tidak valid, take di luar 1-500, atau offset negatif."
             });
         }
 
@@ -439,7 +468,11 @@ public class IotDeviceController(
             });
         }
 
-        const string sql = """
+        var rangeSql = string.Concat(
+            from.HasValue ? "\n                AND H.\"TanggalSensor\" >= @from" : string.Empty,
+            to.HasValue ? "\n                AND H.\"TanggalSensor\" < @to" : string.Empty);
+
+        var sql = $"""
             WITH Headers AS
             (
                 SELECT
@@ -447,14 +480,15 @@ public class IotDeviceController(
                     H."LoggerID",
                     H."TanggalSensor",
                     H."ReceivedAt",
+                    H."PayloadRaw",
                     L."LoggerCode",
                     L."SourceType"
                 FROM "TrnLoggerRawHdr" AS H
                 INNER JOIN "MstLogger" AS L
                     ON H."LoggerID" = L."LoggerID"
-                WHERE H."LoggerID" = @loggerId
+                WHERE H."LoggerID" = @loggerId{rangeSql}
                 ORDER BY H."TanggalSensor" DESC, H."RawID" DESC
-                LIMIT @take
+                LIMIT @take OFFSET @offset
             )
             SELECT
                 H."RawID",
@@ -475,7 +509,9 @@ public class IotDeviceController(
 
                 V."NilaiKalibrasi",
                 V."Satuan",
-                V."StatusKalibrasi"
+                V."StatusKalibrasi",
+
+                H."PayloadRaw"
             FROM Headers AS H
             LEFT JOIN "TrnLoggerRawDtl" AS D
                 ON H."RawID" = D."RawID"
@@ -502,6 +538,11 @@ public class IotDeviceController(
 
             AddParam(cmd, "@loggerId", loggerId, DbType.Int32);
             AddParam(cmd, "@take", take, DbType.Int32);
+            AddParam(cmd, "@offset", offset, DbType.Int32);
+            if (from.HasValue)
+                AddParam(cmd, "@from", IotHistoryPivot.ToWibInstant(from.Value), DbType.DateTime);
+            if (to.HasValue)
+                AddParam(cmd, "@to", IotHistoryPivot.ToWibInstant(to.Value), DbType.DateTime);
 
             var payloads = await ReadPayloads(cmd);
 
@@ -670,6 +711,18 @@ public class IotDeviceController(
         var payloads = new List<PayloadData>();
         var payloadMap = new Dictionary<long, PayloadData>();
 
+        // Hanya jalur riwayat paket yang mengirim PayloadRaw; pembaca ini dipakai
+        // bersama oleh history periodik yang kolomnya lebih sedikit.
+        var rawOrdinal = -1;
+        for (var i = 0; i < reader.FieldCount; i++)
+        {
+            if (reader.GetName(i) == "PayloadRaw")
+            {
+                rawOrdinal = i;
+                break;
+            }
+        }
+
         while (await reader.ReadAsync(HttpContext.RequestAborted))
         {
             long rawId = reader.GetInt64(0);
@@ -683,7 +736,8 @@ public class IotDeviceController(
                     LoggerCode = Str(reader, 2),
                     SourceType = Str(reader, 3),
                     TanggalSensor = Date(reader, 4),
-                    ReceivedAt = Date(reader, 5)
+                    ReceivedAt = Date(reader, 5),
+                    PayloadRaw = rawOrdinal >= 0 ? Str(reader, rawOrdinal) : null
                 };
 
                 payloadMap.Add(rawId, payload);
@@ -778,7 +832,8 @@ public class IotDeviceController(
             LoggerCode = p.LoggerCode,
             SourceType = p.SourceType,
             TanggalSensor = p.TanggalSensor,
-            ReceivedAt = p.ReceivedAt
+            ReceivedAt = p.ReceivedAt,
+            PayloadRaw = p.PayloadRaw
         };
 
         foreach (var reading in p.Readings)
@@ -850,6 +905,7 @@ public class IotDeviceController(
         public string? SourceType { get; set; }
         public DateTime? TanggalSensor { get; set; }
         public DateTime? ReceivedAt { get; set; }
+        public string? PayloadRaw { get; set; }
 
         public List<SensorReadingDto> Readings { get; } = new();
     }
@@ -878,6 +934,12 @@ public class IotDeviceController(
         public string? SourceType { get; set; }
         public DateTime? TanggalSensor { get; set; }
         public DateTime? ReceivedAt { get; set; }
+
+        /// <summary>
+        /// Isi persis "TrnLoggerRawHdr.PayloadRaw". Baris hasil migrasi lama ada yang
+        /// kosong, jadi "sensors" tetap dipakai sebagai sumber cadangan.
+        /// </summary>
+        public string? PayloadRaw { get; set; }
 
         public Dictionary<string, SensorReadingDto> Sensors
             { get; set; } = new();
