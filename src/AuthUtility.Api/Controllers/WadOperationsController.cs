@@ -1,9 +1,11 @@
 using AuthUtility.Api.Wad;
 using AuthUtility.Application.Interfaces;
+using AuthUtility.Domain.Entities;
 using AuthUtility.Infrastructure.Data;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using System.Globalization;
 
 namespace AuthUtility.Api.Controllers;
 
@@ -23,6 +25,7 @@ public class WadOperationsController(
 {
     private const string PengamatanMenu = "WAD_ECS_PENGAMATAN_AIR";
     private const string SubsidenMenu = "WAD_ECS_SUBSIDEN_GAMBUT";
+    private const string MasterMenu = "WAD_ECS_MASTER_BANGUNAN";
 
     /* =========================================================
        PENGAMATAN AIR
@@ -154,7 +157,9 @@ public class WadOperationsController(
                 log?.PetugasNama,
                 log?.CreatedAt,
                 photoId != null,
-                photoId);
+                photoId,
+                log?.MukaAirCm,
+                log?.TinggiLuapanCm);
         }).ToList();
 
         if (!string.IsNullOrWhiteSpace(statusOperasi))
@@ -248,11 +253,325 @@ public class WadOperationsController(
     }
 
     /* =========================================================
+       LEMBAR BLANGKO OVERFLOW
+       Satu sheet Blangko Overflow.xlsx = satu Wilayah x satu minggu: tiap bangunan air
+       mendapat tujuh baris (Senin-Minggu). Baris tanpa log tetap dikirim dengan Id 0
+       supaya halaman menampilkan blangko penuh, bukan hanya hari yang terisi.
+    ========================================================= */
+
+    [HttpGet("pengamatan-air/lembar")]
+    public async Task<IActionResult> GetLembarOverflow(
+        [FromQuery] string? wilayah,
+        [FromQuery] string? tanggal,
+        [FromQuery] string? kodeAset,
+        CancellationToken ct)
+    {
+        if (!await HasPermission(PengamatanMenu, MenuPermission.Read)) return Forbid();
+
+        var anchor = ParseDate(tanggal) ?? DateOnly.FromDateTime(DateTime.UtcNow.AddHours(7));
+        var offset = ((int)anchor.DayOfWeek + 6) % 7;
+        var senin = anchor.AddDays(-offset);
+        var minggu = MingguOf(senin);
+        var hari = Enumerable.Range(0, 7).Select(senin.AddDays).ToList();
+
+        var buildingsQuery = db.WadBuildings.AsNoTracking().Where(x => x.Aktif);
+        if (!string.IsNullOrWhiteSpace(wilayah)) buildingsQuery = buildingsQuery.Where(x => x.Wilayah == wilayah.Trim());
+        if (!string.IsNullOrWhiteSpace(kodeAset)) buildingsQuery = buildingsQuery.Where(x => x.KodeAset == kodeAset.Trim());
+
+        var buildings = await buildingsQuery
+            .OrderBy(x => x.SortOrder)
+            .ThenBy(x => x.KodeAset)
+            .ToListAsync(ct);
+
+        var codes = buildings.Select(x => x.KodeAset).ToList();
+        var logs = await db.WadOverflowLogs.AsNoTracking()
+            .Where(x => x.TanggalLog >= senin && x.TanggalLog <= senin.AddDays(6))
+            .ToListAsync(ct);
+
+        var photoLogIds = await db.WadOverflowLogPhotos.AsNoTracking()
+            .Where(x => logs.Select(l => l.Id).Contains(x.LogId))
+            .Select(x => x.LogId)
+            .Distinct()
+            .ToListAsync(ct);
+        var withPhoto = photoLogIds.ToHashSet();
+        var firstPhotoByLog = logs
+            .Where(x => withPhoto.Contains(x.Id))
+            .GroupBy(x => x.Id)
+            .ToDictionary(g => g.Key, g => (long?)g.Key);
+
+        var perWeek = logs
+            .GroupBy(x => x.KodeAset)
+            .ToDictionary(
+                g => g.Key,
+                g => (Buka: g.Count(x => x.StatusOperasi == "Buka"), Tutup: g.Count(x => x.StatusOperasi == "Tutup")));
+        var bySlot = logs.ToDictionary(x => (x.KodeAset, x.TanggalLog));
+
+        var rows = new List<WadOverflowRowDto>();
+        foreach (var building in buildings)
+        {
+            perWeek.TryGetValue(building.KodeAset, out var count);
+            foreach (var day in hari)
+            {
+                bySlot.TryGetValue((building.KodeAset, day), out var log);
+                rows.Add(new WadOverflowRowDto(
+                    log?.Id ?? 0,
+                    building.KodeAset,
+                    building.Wilayah,
+                    building.Kanal,
+                    building.NamaBangunan,
+                    building.UkuranDimensi,
+                    building.JumlahPapan,
+                    minggu,
+                    day.ToString("yyyy-MM-dd"),
+                    log?.StatusOperasi,
+                    count.Buka,
+                    count.Tutup,
+                    log?.MukaAirCm,
+                    log?.TinggiLuapanCm,
+                    log?.KondisiFisik,
+                    log?.DetailBukaan,
+                    log?.PetugasNama,
+                    log?.PemeriksaNama,
+                    log?.PenandatanganWad,
+                    log != null && withPhoto.Contains(log.Id),
+                    log != null ? firstPhotoByLog.GetValueOrDefault(log.Id) : null));
+            }
+        }
+
+        var codeSet = codes.ToHashSet();
+        var luarDaftar = logs
+            .Where(x => !codeSet.Contains(x.KodeAset))
+            .Select(x => x.KodeAset)
+            .Distinct()
+            .Count();
+
+        var warnings = new List<string>();
+        if (luarDaftar > 0)
+        {
+            warnings.Add(
+                $"{luarDaftar} bangunan air punya catatan minggu ini tapi tidak tampil karena nonaktif atau berada di wilayah lain.");
+        }
+
+        return Ok(new WadOverflowLembarDto(
+            string.IsNullOrWhiteSpace(wilayah) ? null : wilayah.Trim(),
+            minggu,
+            anchor.Month,
+            anchor.Year,
+            senin.ToString("yyyy-MM-dd"),
+            senin.AddDays(6).ToString("yyyy-MM-dd"),
+            rows.Count(x => x.Id != 0),
+            rows,
+            warnings));
+    }
+
+    /* =========================================================
+       TULIS LOG OVERFLOW
+       Satu baris per (bangunan, tanggal) mengikuti kunci unik uq_TrnWadOverflowLog_week.
+       status_operasi kosong berarti hari itu dicatat tanpa perubahan buka/tutup; kolom
+       tetap NOT NULL di basis data, jadi string kosong yang disimpan, bukan nilai baru.
+    ========================================================= */
+
+    [HttpPost("pengamatan-air/log")]
+    public async Task<IActionResult> SaveOverflowLog(WadOverflowLogInput input, CancellationToken ct)
+    {
+        if (!await HasPermission(PengamatanMenu, MenuPermission.Create)
+            && !await HasPermission(PengamatanMenu, MenuPermission.Update)) return Forbid();
+
+        if (string.IsNullOrWhiteSpace(input.KodeAset))
+            return BadRequest(new { message = "Bangunan air belum dipilih." });
+
+        var tanggal = ParseDate(input.Tanggal);
+        if (tanggal == null)
+            return BadRequest(new { message = "Tanggal belum terbaca. Pakai format yyyy-MM-dd." });
+
+        var status = NormalizeStatus(input.StatusOperasi) ?? "";
+        if (input.StatusOperasi is { Length: > 0 } && status.Length == 0)
+            return BadRequest(new { message = "Kondisi hanya boleh Buka atau Tutup." });
+
+        var building = await db.WadBuildings.FirstOrDefaultAsync(
+            x => x.KodeAset == input.KodeAset.Trim(), ct);
+        if (building == null)
+            return BadRequest(new { message = $"Bangunan air {input.KodeAset} tidak ada di daftar." });
+
+        var existing = await db.WadOverflowLogs.FirstOrDefaultAsync(
+            x => x.KodeAset == building.KodeAset && x.TanggalLog == tanggal.Value, ct);
+
+        if (existing == null)
+        {
+            existing = new WadOverflowLog
+            {
+                KodeAset = building.KodeAset,
+                TanggalLog = tanggal.Value,
+                RequestId = input.RequestId ?? Guid.NewGuid(),
+            };
+            db.WadOverflowLogs.Add(existing);
+        }
+
+        existing.Minggu = MingguOf(tanggal.Value);
+        existing.StatusOperasi = status;
+        existing.DetailBukaan = TrimTo(input.DetailBukaan, 250);
+        existing.KondisiFisik = TrimTo(input.KondisiFisik, 250);
+        existing.MukaAirCm = input.MukaAirCm;
+        existing.TinggiLuapanCm = input.TinggiLuapanCm;
+        existing.PetugasNama = TrimTo(input.PetugasNama, 150);
+        existing.PemeriksaNama = TrimTo(input.PemeriksaNama, 150);
+        existing.PenandatanganWad = TrimTo(input.PenandatanganWad, 300);
+
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException conflict)
+        {
+            logger.LogWarning(conflict, "Bentrok penyimpanan log overflow untuk {KodeAset} {Tanggal}", building.KodeAset, tanggal);
+            return Conflict(new { message = "Catatan hari ini baru saja disimpan orang lain. Muat ulang lembar sebelum mencoba lagi." });
+        }
+
+        return Ok(new { id = existing.Id, minggu = existing.Minggu, tanggal = existing.TanggalLog.ToString("yyyy-MM-dd") });
+    }
+
+    [HttpDelete("pengamatan-air/log/{id:long}")]
+    public async Task<IActionResult> DeleteOverflowLog(long id, CancellationToken ct)
+    {
+        if (!await HasPermission(PengamatanMenu, MenuPermission.Delete)) return Forbid();
+
+        var log = await db.WadOverflowLogs.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (log == null) return NotFound(new { message = "Catatan sudah tidak ada." });
+
+        db.WadOverflowLogs.Remove(log);
+        await db.SaveChangesAsync(ct);
+        return Ok(new { id });
+    }
+
+    /* =========================================================
+       MASTER BANGUNAN AIR
+       Kolomnya persis bagian kepala Blangko Overflow: Kanal, Nama, Ukuran (p x l x t)
+       dan jumlah papan. Nonaktif dipakai sebagai pengganti hapus supaya log historis
+       tetap punya induknya.
+    ========================================================= */
+
+    [HttpGet("master/bangunan")]
+    public async Task<IActionResult> GetBangunan([FromQuery] bool denganNonaktif = false, CancellationToken ct = default)
+    {
+        if (!await HasPermission(MasterMenu, MenuPermission.Read)) return Forbid();
+
+        var query = db.WadBuildings.AsNoTracking();
+        if (!denganNonaktif) query = query.Where(x => x.Aktif);
+
+        var buildings = await query.OrderBy(x => x.SortOrder).ThenBy(x => x.KodeAset).ToListAsync(ct);
+        var logCounts = await db.WadOverflowLogs.AsNoTracking()
+            .GroupBy(x => x.KodeAset)
+            .Select(g => new { g.Key, Jumlah = g.Count() })
+            .ToListAsync(ct);
+        var counts = logCounts.ToDictionary(x => x.Key, x => x.Jumlah);
+
+        return Ok(buildings.Select(x => new WadBuildingDto(
+            x.Id, x.KodeAset, x.Wilayah, x.Kanal, x.NamaBangunan, x.UkuranDimensi, x.JumlahPapan,
+            x.JenisBangunan, x.RefTmakLokasi, x.RefTpmatLokasi, x.Aktif, x.KondisiTerakhir, x.SortOrder,
+            counts.GetValueOrDefault(x.KodeAset))).ToList());
+    }
+
+    [HttpPost("master/bangunan")]
+    public async Task<IActionResult> CreateBangunan(WadBuildingInput input, CancellationToken ct)
+    {
+        if (!await HasPermission(MasterMenu, MenuPermission.Create)) return Forbid();
+
+        var kode = input.KodeAset?.Trim();
+        if (string.IsNullOrWhiteSpace(kode)) return BadRequest(new { message = "Kode aset wajib diisi." });
+        if (string.IsNullOrWhiteSpace(input.Wilayah)) return BadRequest(new { message = "Wilayah wajib diisi." });
+        if (string.IsNullOrWhiteSpace(input.NamaBangunan)) return BadRequest(new { message = "Nama bangunan wajib diisi." });
+        if (await db.WadBuildings.AnyAsync(x => x.KodeAset == kode, ct))
+            return Conflict(new { message = $"Kode {kode} sudah dipakai bangunan lain." });
+
+        var building = new WadBuilding
+        {
+            KodeAset = kode,
+            Wilayah = input.Wilayah!.Trim(),
+            Kanal = input.Kanal?.Trim() ?? "",
+            NamaBangunan = input.NamaBangunan!.Trim(),
+            UkuranDimensi = TrimTo(input.UkuranDimensi, 80),
+            JumlahPapan = input.JumlahPapan,
+            JenisBangunan = string.IsNullOrWhiteSpace(input.JenisBangunan)
+                ? "OVERFLOW"
+                : input.JenisBangunan.Trim().ToUpperInvariant(),
+            RefTmakLokasi = TrimTo(input.RefTmakLokasi, 150),
+            RefTpmatLokasi = TrimTo(input.RefTpmatLokasi, 150),
+            Aktif = input.Aktif ?? true,
+            SortOrder = input.SortOrder ?? 0,
+        };
+
+        db.WadBuildings.Add(building);
+        await db.SaveChangesAsync(ct);
+        return Ok(new { id = building.Id, kodeAset = building.KodeAset });
+    }
+
+    [HttpPut("master/bangunan/{id:long}")]
+    public async Task<IActionResult> UpdateBangunan(long id, WadBuildingInput input, CancellationToken ct)
+    {
+        if (!await HasPermission(MasterMenu, MenuPermission.Update)) return Forbid();
+
+        var building = await db.WadBuildings.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (building == null) return NotFound(new { message = "Bangunan air tidak ditemukan." });
+
+        var kode = input.KodeAset?.Trim();
+        if (!string.IsNullOrWhiteSpace(kode) && kode != building.KodeAset
+            && await db.WadBuildings.AnyAsync(x => x.KodeAset == kode, ct))
+            return Conflict(new { message = $"Kode {kode} sudah dipakai bangunan lain." });
+
+        if (!string.IsNullOrWhiteSpace(kode)) building.KodeAset = kode!;
+        building.Wilayah = input.Wilayah?.Trim() ?? building.Wilayah;
+        building.Kanal = input.Kanal?.Trim() ?? building.Kanal;
+        building.NamaBangunan = input.NamaBangunan?.Trim() ?? building.NamaBangunan;
+        building.UkuranDimensi = TrimTo(input.UkuranDimensi, 80);
+        building.JumlahPapan = input.JumlahPapan;
+        if (!string.IsNullOrWhiteSpace(input.JenisBangunan))
+            building.JenisBangunan = input.JenisBangunan.Trim().ToUpperInvariant();
+        building.RefTmakLokasi = TrimTo(input.RefTmakLokasi, 150);
+        building.RefTpmatLokasi = TrimTo(input.RefTpmatLokasi, 150);
+        building.Aktif = input.Aktif ?? building.Aktif;
+        building.SortOrder = input.SortOrder ?? building.SortOrder;
+        building.UpdatedAt = DateTime.UtcNow;
+
+        await db.SaveChangesAsync(ct);
+        return Ok(new { id = building.Id, kodeAset = building.KodeAset });
+    }
+
+    [HttpDelete("master/bangunan/{id:long}")]
+    public async Task<IActionResult> DeactivateBangunan(long id, CancellationToken ct)
+    {
+        if (!await HasPermission(MasterMenu, MenuPermission.Delete)) return Forbid();
+
+        var building = await db.WadBuildings.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (building == null) return NotFound(new { message = "Bangunan air tidak ditemukan." });
+
+        // Log historis bergantung pada baris ini lewat ON DELETE CASCADE, jadi bangunan
+        // dinonaktifkan, bukan dihapus.
+        building.Aktif = false;
+        building.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+        return Ok(new { id, aktif = false });
+    }
+
+    /* =========================================================
        HELPER
     ========================================================= */
 
     private Task<bool> HasPermission(string menuCode, MenuPermission permission) =>
         permissions.HasPermissionAsync(User, menuCode, permission);
+
+    private static DateOnly? ParseDate(string? value) =>
+        DateOnly.TryParse(value, out var parsed) ? parsed : null;
+
+    // Minggu blangko = "M" + nomor minggu ISO dua digit (M44 = 26 Okt-1 Nov 2026).
+    private static string MingguOf(DateOnly day) =>
+        $"M{ISOWeek.GetWeekOfYear(day.ToDateTime(TimeOnly.MinValue)):00}";
+
+    private static string? TrimTo(string? value, int max)
+    {
+        var trimmed = value?.Trim();
+        if (string.IsNullOrEmpty(trimmed)) return null;
+        return trimmed.Length <= max ? trimmed : trimmed[..max];
+    }
 
     private static string? NormalizeStatus(string? value)
     {

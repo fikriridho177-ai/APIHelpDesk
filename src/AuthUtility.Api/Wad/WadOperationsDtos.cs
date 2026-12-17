@@ -37,7 +37,9 @@ public sealed record WadAirItemDto(
     string? PetugasNama,
     DateTime? DicatatPada,
     bool HasFoto,
-    long? FotoId);
+    long? FotoId,
+    decimal? MukaAirCm,
+    decimal? TinggiLuapanCm);
 
 public sealed record WadAirListDto(
     int Total,
@@ -69,3 +71,86 @@ public sealed record WadSubsidenResponse(
     IReadOnlyList<WadSubsidenStakeDto> Stakes,
     IReadOnlyList<WadSubsidenAverageDto> Averages,
     string Source);
+
+/* =========================================================
+   BANGUNAN AIR / OVERFLOW — Tahap 3
+   Bentuk "lembar" meniru satu sheet Blangko Overflow.xlsx: satu baris untuk satu
+   bangunan air pada satu tanggal, dengan kolom master (kanal, nama, ukuran) ikut
+   turun supaya halaman dan unduhan tidak perlu menggabungkan dua permintaan.
+   ========================================================= */
+
+public sealed record WadOverflowRowDto(
+    long Id,
+    string KodeAset,
+    string Wilayah,
+    string Kanal,
+    string NamaBangunan,
+    string? UkuranDimensi,
+    short? JumlahPapan,
+    string Minggu,
+    string Tanggal,
+    string? StatusOperasi,
+    int JumlahBuka,
+    int JumlahTutup,
+    decimal? MukaAirCm,
+    decimal? TinggiLuapanCm,
+    string? KondisiFisik,
+    string? Keterangan,
+    string? PetugasNama,
+    string? PemeriksaNama,
+    string? PenandatanganWad,
+    bool HasFoto,
+    long? FotoId);
+
+public sealed record WadOverflowLembarDto(
+    string? Wilayah,
+    string Minggu,
+    int Bulan,
+    int Tahun,
+    string AwalMinggu,
+    string AkhirMinggu,
+    int Total,
+    IReadOnlyList<WadOverflowRowDto> Rows,
+    IReadOnlyList<string> Warnings);
+
+public sealed record WadOverflowLogInput(
+    string KodeAset,
+    string? Tanggal,
+    string? StatusOperasi,
+    string? DetailBukaan,
+    string? KondisiFisik,
+    decimal? MukaAirCm,
+    decimal? TinggiLuapanCm,
+    string? PetugasNama,
+    string? PemeriksaNama,
+    string? PenandatanganWad,
+    Guid? RequestId);
+
+public sealed record WadBuildingDto(
+    long Id,
+    string KodeAset,
+    string Wilayah,
+    string Kanal,
+    string NamaBangunan,
+    string? UkuranDimensi,
+    short? JumlahPapan,
+    string JenisBangunan,
+    string? RefTmakLokasi,
+    string? RefTpmatLokasi,
+    bool Aktif,
+    string? KondisiTerakhir,
+    int SortOrder,
+    int JumlahLog);
+
+public sealed record WadBuildingInput(
+    string? KodeAset,
+    string? Wilayah,
+    string? Kanal,
+    string? NamaBangunan,
+    string? UkuranDimensi,
+    short? JumlahPapan,
+    string? JenisBangunan,
+    string? RefTmakLokasi,
+    string? RefTpmatLokasi,
+    bool? Aktif,
+    int? SortOrder);

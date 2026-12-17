@@ -1217,8 +1217,11 @@ public class AppDbContext : DbContext
             entity.Property(x => x.StatusOperasi).HasColumnName("status_operasi").HasMaxLength(10);
             entity.Property(x => x.DetailBukaan).HasColumnName("detail_bukaan").HasMaxLength(250);
             entity.Property(x => x.KondisiFisik).HasColumnName("kondisi_fisik").HasMaxLength(250);
+            entity.Property(x => x.MukaAirCm).HasColumnName("muka_air_cm").HasColumnType("numeric(8,2)");
+            entity.Property(x => x.TinggiLuapanCm).HasColumnName("tinggi_luapan_cm").HasColumnType("numeric(8,2)");
             entity.Property(x => x.PetugasNama).HasColumnName("petugas_nama").HasMaxLength(150);
             entity.Property(x => x.PemeriksaNama).HasColumnName("pemeriksa_nama").HasMaxLength(150);
+            entity.Property(x => x.PenandatanganWad).HasColumnName("penandatangan_wad");
             entity.Property(x => x.RequestId).HasColumnName("request_id");
             entity.Property(x => x.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
             entity.HasOne(x => x.Building)

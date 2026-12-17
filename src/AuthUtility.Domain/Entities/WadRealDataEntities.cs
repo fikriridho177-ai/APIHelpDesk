@@ -32,8 +32,11 @@ public class WadOverflowLog
     public string StatusOperasi { get; set; } = "";
     public string? DetailBukaan { get; set; }
     public string? KondisiFisik { get; set; }
+    public decimal? MukaAirCm { get; set; }
+    public decimal? TinggiLuapanCm { get; set; }
     public string? PetugasNama { get; set; }
     public string? PemeriksaNama { get; set; }
+    public string? PenandatanganWad { get; set; }
     public Guid RequestId { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public WadBuilding? Building { get; set; }
