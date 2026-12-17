@@ -313,13 +313,8 @@ public partial class LayananController(AppDbContext db) : ControllerBase
         var access = await LayananAccess.LoadAsync(db, CurrentUserId);
         if (access == null) return Forbid();
 
-        var requests = await QueryVisible(access, mine);
-
-        if (!string.IsNullOrWhiteSpace(menuCode))
-        {
-            var menuIds = GetMenuAndDescendantIds(access, menuCode.Trim());
-            requests = requests.Where(x => menuIds.Contains(x.MenuId)).ToList();
-        }
+        var menuIds = string.IsNullOrWhiteSpace(menuCode) ? null : GetMenuAndDescendantIds(access, menuCode.Trim());
+        var requests = await QueryVisible(access, mine, menuIds);
 
         int Count(params string[] statuses) => requests.Count(x => statuses.Contains(x.Status));
 
@@ -360,10 +355,11 @@ public partial class LayananController(AppDbContext db) : ControllerBase
         if (access == null) return Forbid();
 
         days = Math.Clamp(days, 1, 365);
-        var rows = (await QueryVisible(access, mine: false))
+        var fromUtc = DateTime.UtcNow.AddDays(-days);
+        var rows = (await QueryVisible(access, mine: false, fromUtc: fromUtc))
             .Select(x => (x, access.GetDivisionName(x.MenuId)));
 
-        var divisions = PortalCalculator.ComputeKpi(rows, DateTime.UtcNow.AddDays(-days))
+        var divisions = PortalCalculator.ComputeKpi(rows, fromUtc)
             .Select(x => new LynDivisionKpiDto(x.Division, x.Masuk, x.Terbuka, x.Selesai, x.RataHariSelesai))
             .ToList();
 
@@ -377,7 +373,8 @@ public partial class LayananController(AppDbContext db) : ControllerBase
     // Ringkasan + baris tiket untuk halaman Monitoring / Analisis dan export Excel / PDF.
     // Data mengikuti hak lihat yang sama dengan Daftar Pengajuan (milik sendiri + petugas sesuai Akses Menu & Departemen).
     [HttpGet("report")]
-    public async Task<IActionResult> GetReport(DateOnly? dateFrom, DateOnly? dateTo, string? divisionCode, int? jenisId, string? status)
+    public async Task<IActionResult> GetReport(DateOnly? dateFrom, DateOnly? dateTo, string? divisionCode, int? jenisId,
+        string? status, CancellationToken ct = default)
     {
         var access = await LayananAccess.LoadAsync(db, CurrentUserId);
         if (access == null) return Forbid();
@@ -391,18 +388,28 @@ public partial class LayananController(AppDbContext db) : ControllerBase
         var fromUtc = DateTime.SpecifyKind(from.ToDateTime(TimeOnly.MinValue).AddHours(-7), DateTimeKind.Utc);
         var toUtc = DateTime.SpecifyKind(to.AddDays(1).ToDateTime(TimeOnly.MinValue).AddHours(-7), DateTimeKind.Utc);
 
-        var requests = (await QueryVisible(access, mine: false))
-            .Where(x => x.CreatedAt >= fromUtc && x.CreatedAt < toUtc)
-            .ToList();
-
-        if (!string.IsNullOrWhiteSpace(divisionCode))
+        var menuIds = string.IsNullOrWhiteSpace(divisionCode) ? null : GetMenuAndDescendantIds(access, divisionCode.Trim());
+        var selectedStatus = string.IsNullOrWhiteSpace(status) ? null : status.Trim();
+        if (db.Database.IsNpgsql())
         {
-            var menuIds = GetMenuAndDescendantIds(access, divisionCode.Trim());
-            requests = requests.Where(x => menuIds.Contains(x.MenuId)).ToList();
+            var report = await LynReportReader.ReadAsync(db, access, menuIds, fromUtc, toUtc, jenisId, selectedStatus, today,
+                dashboardDivision: null, ct);
+            return Ok(new
+            {
+                dateFrom = from,
+                dateTo = to,
+                report.Total,
+                PerDivisi = report.PerDivisi.OrderBy(x => x.Label, StringComparer.OrdinalIgnoreCase).ToList(),
+                PerJenis = report.OrderedKinds(),
+                PerPrioritas = report.PerPrioritas.OrderBy(x => LynPriority.Rank(x.Label)).ToList(),
+                report.PerBulan,
+                rows = report.Rows,
+            });
         }
 
-        if (jenisId != null) requests = requests.Where(x => x.JenisId == jenisId).ToList();
-        if (!string.IsNullOrWhiteSpace(status)) requests = requests.Where(x => x.Status == status.Trim()).ToList();
+        var requests = (await QueryVisible(access, mine: false, menuIds, fromUtc, toUtc))
+            .Where(x => (jenisId == null || x.JenisId == jenisId) && (selectedStatus == null || x.Status == selectedStatus))
+            .ToList();
 
         var queue = await LoadQueuePositions(access);
 
@@ -449,12 +456,7 @@ public partial class LayananController(AppDbContext db) : ControllerBase
     {
         var me = access.UserId;
         // Menu divisi (tiket dengan jenis permintaan) maupun sub-layanan (tiket model lama).
-        var handlerMenuIds = mine
-            ? new List<int>()
-            : access.Menus.Values
-                .Where(m => !m.Code.StartsWith(LayananAccess.PageCodePrefix) && access.IsHandler(m.Id))
-                .Select(m => m.Id)
-                .ToList();
+        var handlerMenuIds = mine ? Array.Empty<int>() : access.HandlerMenuIds();
 
         var query = db.LynRequests
             .AsNoTracking()
@@ -567,7 +569,7 @@ public partial class LayananController(AppDbContext db) : ControllerBase
     {
         var logs = await db.LynRequestLogs
             .AsNoTracking()
-            .Where(x => x.RequestId == request.Id)
+            .Where(x => x.RequestId == request.Id && !x.Action.StartsWith("GIS_"))
             .OrderBy(x => x.Id)
             .Select(x => new LynRequestLogDto(x.Id, x.Action, x.FromStatus, x.ToStatus, x.Note, x.User!.Name, x.CreatedAt))
             .ToListAsync();

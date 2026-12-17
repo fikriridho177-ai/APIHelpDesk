@@ -98,6 +98,7 @@ public class AppDbContext : DbContext
 
     // Staging edit layer WebGIS + approval (Tahap 2). Lihat 2026-11-26-gis-edit-staging.sql
     public DbSet<GisLayerEdit> GisLayerEdits => Set<GisLayerEdit>();
+    public DbSet<WorkflowNoticeRead> WorkflowNoticeReads => Set<WorkflowNoticeRead>();
 
     // Master geometri persil dari import GeoJSON. Lihat 2026-12-08-persil-geom-master-no-postgis.sql
     public DbSet<MstPersilGeom> MstPersilGeoms => Set<MstPersilGeom>();
@@ -132,6 +133,11 @@ public class AppDbContext : DbContext
     )
     {
         base.OnModelCreating(modelBuilder);
+        modelBuilder.Entity<WorkflowNoticeRead>(entity =>
+        {
+            entity.ToTable("TrnWorkflowNoticeRead");
+            entity.HasKey(x => new { x.UserId, x.Stream, x.EventId });
+        });
 
 
         /* =====================================================
@@ -165,6 +171,18 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<UtlUser>()
             .Property(x => x.CompanyId)
             .HasColumnName("CompanyID");
+
+        modelBuilder.Entity<UtlUser>()
+            .Property(x => x.JabatanName)
+            .HasMaxLength(150);
+
+        modelBuilder.Entity<UtlUser>()
+            .Property(x => x.Bagian)
+            .HasMaxLength(150);
+
+        modelBuilder.Entity<UtlUser>()
+            .Property(x => x.Departemen)
+            .HasMaxLength(150);
 
         modelBuilder.Entity<UtlGroup>()
             .ToTable("UtlGroup");

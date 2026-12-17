@@ -40,6 +40,24 @@ public class PersilGeomPublisherTests
         """;
 
     [Fact]
+    public async Task Create_and_update_GHS_stay_in_GHS_even_with_a_matching_RSUP_code()
+    {
+        await using var db = await Database(Baris(11, "RSUP", "A.03-05"));
+        var publisher = new PersilGeomPublisher(db);
+        var source = PersilLayerIds.Sumber(PersilLayerIds.GHS)!;
+
+        var added = await publisher.ApplyAsync(source, "CREATE", "A.03-05", GeometriBaru, null);
+        Assert.True(added.Published);
+        var changed = await publisher.ApplyAsync(source, "UPDATE", added.Note, GeometriBaru,
+            """{"Sumber":"RSUP","Wilayah":"W2"}""");
+
+        Assert.True(changed.Published);
+        var rows = await db.MstPersilGeoms.ToListAsync();
+        Assert.Equal("W2", Assert.Single(rows, row => row.Sumber == "GHS").KodeWilayah);
+        Assert.Null(Assert.Single(rows, row => row.Sumber == "RSUP").UpdatedAt);
+    }
+
+    [Fact]
     public async Task Update_dua_blok_sekode_hanya_mengubah_baris_yang_dipilih()
     {
         var db = await Database(Baris(11, "RSUP", "A.06-17", seq: 0), Baris(12, "RSUP", "A.06-17", seq: 1));

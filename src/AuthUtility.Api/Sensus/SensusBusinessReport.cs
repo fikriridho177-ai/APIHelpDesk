@@ -74,13 +74,6 @@ public static class SensusBusinessReportQuery
             .Include(h=>h.HptDetails).ThenInclude(d=>d.Hpt).ThenInclude(k=>k!.Rules)
             .Include(h=>h.Details).ThenInclude(d=>d.Parameter)
             .Include(h=>h.Petugas).Include(h=>h.ApprovedBy).AsSplitQuery().ToListAsync(ct);
-        // Jabatan dimuat terpisah: ThenInclude(Group) dalam split query mengembalikan hasil kosong di provider InMemory.
-        var users=headers.SelectMany(h=>new[]{h.Petugas,h.ApprovedBy}).Where(u=>u!=null).Select(u=>u!).Distinct().ToList();
-        if(users.Count>0){
-            var groupIds=users.Select(u=>u.GroupId).Distinct().ToList();
-            var groups=await db.Groups.AsNoTracking().Where(g=>groupIds.Contains(g.Id)).ToDictionaryAsync(g=>g.Id,ct);
-            foreach(var u in users)u.Group=groups.GetValueOrDefault(u.GroupId);
-        }
         var kinds=await db.SnsJenis.AsNoTracking().Where(k=>k.Active||q.Any(h=>h.HptDetails.Any(d=>d.HptId==k.Id)||!h.HptDetails.Any()&&h.JenisId==k.Id)).OrderBy(k=>k.ReportGroup).ThenBy(k=>k.Name).ThenBy(k=>k.Id)
             .Select(k=>new SnsReportKind(k.Id,k.Code,k.Name,k.ReportGroup)).ToListAsync(ct);
         return Build(headers,kinds,filter);
@@ -106,7 +99,7 @@ public static class SensusBusinessReportQuery
             return new SnsReportObservation(h.Id,h.SensusNo,h.TanggalSensus.ToString("yyyy-MM"),h.TanggalSensus,h.JenisId??0,h.Jenis?.Name??"",h.Jenis?.ReportGroup??"LAINNYA",
                 h.PersilSumber,h.PersilId,h.PersilKode,h.KodeWilayah,h.KodeAfdeling,LandOrUnknown(h.StatusLahan),h.JenisForm,h.JumlahPokokSampel,h.JumlahPokokTerserang,
                 Percent(h.JumlahPokokTerserang,h.JumlahPokokSampel),SensusBusinessContext.Dto(h),SensusHptEvaluation.Evaluate(h),h.Petugas?.Name??"",h.ApprovedBy?.Name,h.ApprovedAt,
-                h.Petugas?.Group?.Name,h.ApprovedBy?.Group?.Name,parameters,details);
+                Jabatan(h.Petugas),Jabatan(h.ApprovedBy),parameters,details);
         }).OrderBy(o=>o.Periode).ThenBy(o=>o.Wilayah).ThenBy(o=>o.PersilKode).ThenBy(o=>o.PersilSumber).ThenBy(o=>o.PersilId)
             .ThenBy(o=>o.JenisForm).ThenBy(o=>o.StatusLahan).ThenBy(o=>o.JenisId).ToList();
         var matrix=observations.GroupBy(o=>new{o.Periode,o.Wilayah,o.Afdeling,o.PersilSumber,o.PersilId,o.PersilKode,o.StatusLahan,o.JenisForm}).Select(g=>
@@ -140,4 +133,7 @@ public static class SensusBusinessReportQuery
     private static string LandOrUnknown(string? status) => SensusBusinessContext.NormalizeLand(status) ?? "BELUM_DIKETAHUI";
     private static string Parcel(SnsReportObservation o)=>o.PersilSumber+"|"+o.PersilId;
     private static decimal? Percent(int count,int sample)=>sample>0?decimal.Round(count*100m/sample,4):null;
+    // Jabatan laporan HANYA dari snapshot UtlUser.JabatanName; kosong bila belum diisi (tidak fallback ke group).
+    private static string? Jabatan(UtlUser? user)=>
+        string.IsNullOrWhiteSpace(user?.JabatanName)?null:user?.JabatanName;
 }

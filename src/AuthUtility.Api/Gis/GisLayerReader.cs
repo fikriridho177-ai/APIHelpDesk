@@ -1,18 +1,10 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using Npgsql;
 
-namespace AuthUtility.Api.WebGis;
+namespace AuthUtility.Api.Gis;
 
-// Pembaca database PostGIS milik WebGIS_PT_RSUP (aplikasi GIS tim GIS).
-// Hanya SELECT: koneksi dipaksa read-only, jadi database WebGIS tidak pernah diubah dari sini.
-// Query katalog & tile disalin dari WebGIS (src/services/layers/catalog.ts) agar hasilnya sama.
-//
-// Konfigurasi (appsettings):
-//   ConnectionStrings:WebGis  -> mis. "Host=...;Port=5432;Database=company_gis;Username=gis_app;Password=..."
-//   WebGis:StorageRoot        -> folder GIS_STORAGE_ROOT WebGIS (opsional, untuk tile raster GeoTIFF/GeoPDF)
-public sealed partial class WebGisReader : IAsyncDisposable
+public sealed partial class GisLayerReader : IAsyncDisposable
 {
     public const string ManagedRasterMarker = "portal-raster-v1";
 
@@ -23,52 +15,51 @@ public sealed partial class WebGisReader : IAsyncDisposable
 
     private readonly NpgsqlDataSource? dataSource;
 
-    public WebGisReader(IConfiguration configuration)
+    public GisLayerReader(IConfiguration configuration)
     {
-        var connectionString = configuration.GetConnectionString("WebGis");
-        StorageRoot = configuration["WebGis:StorageRoot"] is { Length: > 0 } root ? Path.GetFullPath(root) : null;
+        var connectionString = configuration.GetConnectionString("DefaultConnection");
+        StorageRoot = configuration["Gis:StorageRoot"] is { Length: > 0 } root ? Path.GetFullPath(root) : null;
         if (string.IsNullOrWhiteSpace(connectionString)) return;
 
         var builder = new NpgsqlConnectionStringBuilder(connectionString)
         {
             // Setiap transaksi read-only: INSERT/UPDATE/DELETE/DDL ditolak oleh PostgreSQL.
             Options = "-c default_transaction_read_only=on",
-            ApplicationName = "HelpDesk-WebGisReader",
+            ApplicationName = "HelpDesk-GisLayerReader",
         };
-        // appsettings menyediakan contoh host; jangan mencoba DNS untuk nilai template.
-        if (string.IsNullOrWhiteSpace(builder.Host) ||
-            builder.Host.Equals("<ip-server-gis>", StringComparison.OrdinalIgnoreCase)) return;
         dataSource = NpgsqlDataSource.Create(builder.ConnectionString);
     }
 
     public bool Configured => dataSource != null;
     public string? StorageRoot { get; }
-    public bool RasterAvailable => StorageRoot != null;
+    public bool RasterAvailable => Configured;
 
     public async Task<(bool Connected, string? Message)> CheckAsync(CancellationToken ct)
     {
-        if (dataSource == null) return (false, "ConnectionStrings:WebGis belum diisi dengan host PostGIS yang aktif.");
+        if (dataSource == null) return (false, "Koneksi database HelpDesk belum dikonfigurasi.");
         try
         {
-            await using var cmd = dataSource.CreateCommand("SELECT count(*) FROM app.layers");
+            await using var cmd = dataSource.CreateCommand("SELECT 1 FROM helpdesk_gis.layers LIMIT 1");
             await cmd.ExecuteScalarAsync(ct);
             return (true, null);
         }
         catch (Exception error) when (error is NpgsqlException or PostgresException)
         {
-            return (false, $"Database WebGIS tidak dapat dibaca: {error.Message}");
+            return (false, "Katalog GIS HelpDesk tidak tersedia.");
         }
     }
 
     /* ---------- Katalog layer (setara listLayers untuk VIEWER) ---------- */
 
-    public sealed record EditableLayer(Guid Id, string Name, string GeometryType, long FeatureCount);
+    public sealed record EditableLayer(Guid Id, string Name, string GeometryType, long FeatureCount,
+        string? Company, string? Region, string? Category);
 
     public async Task<List<EditableLayer>> ListEditableLayersAsync(CancellationToken ct)
     {
         await using var cmd = Require().CreateCommand("""
-            SELECT id, name, geometry_type, COALESCE(feature_count, 0)::bigint
-            FROM app.layers
+            SELECT id, name, geometry_type, COALESCE(feature_count, 0)::bigint,
+                   storage_metadata->>'company', storage_metadata->>'region', group_name
+            FROM helpdesk_gis.layers
             WHERE state = 'READY' AND is_visible = true AND layer_type = 'VECTOR'
               AND geometry_type IS NOT NULL
             ORDER BY sort_order, created_at, id
@@ -76,7 +67,9 @@ public sealed partial class WebGisReader : IAsyncDisposable
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         var layers = new List<EditableLayer>();
         while (await reader.ReadAsync(ct))
-            layers.Add(new(reader.GetGuid(0), reader.GetString(1), reader.GetString(2), reader.GetInt64(3)));
+            layers.Add(new(reader.GetGuid(0), reader.GetString(1), reader.GetString(2), reader.GetInt64(3),
+                reader.IsDBNull(4) ? null : reader.GetString(4), reader.IsDBNull(5) ? null : reader.GetString(5),
+                reader.IsDBNull(6) ? null : reader.GetString(6)));
         return layers;
     }
 
@@ -88,24 +81,28 @@ public sealed partial class WebGisReader : IAsyncDisposable
                    geometry_type, feature_count, style_json::text, is_visible, default_visible, group_name,
                    sort_order, updated_at,
                    ST_XMin(bbox::box3d), ST_YMin(bbox::box3d), ST_XMax(bbox::box3d), ST_YMax(bbox::box3d)
-            FROM app.layers
+            FROM helpdesk_gis.layers
             WHERE state = 'READY' AND is_visible = true
               AND (layer_type = 'VECTOR'
                    OR (layer_type = 'RASTER'
-                       AND storage_metadata->>'managedBy' = @marker
-                       AND storage_metadata->'raster'->>'stage' = 'READY'))
+                       AND (storage_metadata->>'managedBy' = @upload
+                            OR (storage_metadata->>'managedBy' = @marker
+                                AND storage_metadata->'raster'->>'stage' = 'READY'))))
             ORDER BY sort_order, created_at, id
             """;
         await using var cmd = source.CreateCommand(sql);
         cmd.Parameters.AddWithValue("marker", ManagedRasterMarker);
+        cmd.Parameters.AddWithValue("upload", GisLayerPublisher.RasterDatabaseMarker);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
 
         var result = new List<JsonObject>();
         while (await reader.ReadAsync(ct))
         {
             var layerType = reader.GetString(3);
-            // Tile raster dibaca dari folder storage WebGIS; tanpa StorageRoot layer raster tidak ditampilkan.
-            if (layerType == "RASTER" && !RasterAvailable) continue;
+            var metadata = JsonNode.Parse(reader.GetString(5));
+            // Raster lama tetap dilayani dari media yang sudah tersedia, dalam mode baca.
+            if (layerType == "RASTER" && metadata?["managedBy"]?.ToString() == ManagedRasterMarker && StorageRoot == null)
+                continue;
 
             var item = new JsonObject
             {
@@ -113,7 +110,7 @@ public sealed partial class WebGisReader : IAsyncDisposable
                 ["name"] = reader.GetString(1),
                 ["description"] = reader.GetString(2),
                 ["layerType"] = layerType,
-                ["bounds"] = new JsonArray(reader.GetDouble(14), reader.GetDouble(15), reader.GetDouble(16), reader.GetDouble(17)),
+                ["bounds"] = ReadBounds(reader),
                 ["isVisible"] = reader.GetBoolean(9),
                 ["defaultVisible"] = reader.GetBoolean(10),
                 ["groupName"] = reader.IsDBNull(11) ? null : reader.GetString(11),
@@ -123,12 +120,17 @@ public sealed partial class WebGisReader : IAsyncDisposable
                 ["style"] = JsonNode.Parse(reader.GetString(8)),
             };
 
+            item["company"] = metadata?["company"]?.DeepClone();
+            item["region"] = metadata?["region"]?.DeepClone();
+            if (metadata?["helpdeskEditId"] is JsonValue legacyId && legacyId.TryGetValue<long>(out var id))
+                item["legacyId"] = $"helpdesk-{id}";
             if (layerType == "RASTER")
             {
-                // Allowlist: artifactId / path storage tidak pernah dikirim ke browser.
-                var raster = JsonNode.Parse(reader.GetString(5))?["raster"];
+                var raster = metadata?["raster"];
+                if (metadata?["managedBy"]?.ToString() == GisLayerPublisher.RasterDatabaseMarker)
+                    item["hasPreview"] = true;
                 if (raster == null) continue;
-                item["sourceType"] = reader.GetString(4);
+                item["sourceType"] = reader.IsDBNull(4) ? null : reader.GetString(4);
                 item["raster"] = new JsonObject
                 {
                     ["width"] = raster["width"]?.DeepClone(),
@@ -153,6 +155,23 @@ public sealed partial class WebGisReader : IAsyncDisposable
         return result;
     }
 
+    private static JsonArray ReadBounds(NpgsqlDataReader reader)
+    {
+        if (reader.IsDBNull(14)) return new JsonArray(-180, -85, 180, 85);
+        var (west, south, east, north) = (reader.GetDouble(14), reader.GetDouble(15), reader.GetDouble(16), reader.GetDouble(17));
+        if (east == west)
+        {
+            if (east < 180) east = Math.Min(east + .001, 180);
+            else west -= .001;
+        }
+        if (north == south)
+        {
+            if (north < 90) north = Math.Min(north + .001, 90);
+            else south -= .001;
+        }
+        return new JsonArray(west, south, east, north);
+    }
+
     /* ---------- Daftar fitur untuk dipilih saat mengedit objek ---------- */
 
     public const int MaxFeaturePage = 500;
@@ -164,27 +183,28 @@ public sealed partial class WebGisReader : IAsyncDisposable
         var source = Require();
         limit = Math.Clamp(limit, 1, MaxFeaturePage);
         await using var conn = await source.OpenConnectionAsync(ct);
-        string? tableName;
+        bool layerExists;
         await using (var find = new NpgsqlCommand(
-            "SELECT table_name FROM app.layers WHERE id = @id AND state = 'READY' AND layer_type = 'VECTOR' AND is_visible = true",
+            "SELECT id::text FROM helpdesk_gis.layers WHERE id = @id AND state = 'READY' AND layer_type = 'VECTOR' AND is_visible = true",
             conn))
         {
             find.Parameters.AddWithValue("id", id);
-            tableName = await find.ExecuteScalarAsync(ct) as string;
+            layerExists = await find.ExecuteScalarAsync(ct) is string;
         }
-        if (tableName == null || !LayerTablePattern().IsMatch(tableName)) return null;
+        if (!layerExists) return null;
 
         var pattern = string.IsNullOrWhiteSpace(search) ? null : $"%{search.Trim()}%";
-        var sql = $"""
+        const string sql = """
             SELECT feature_id, COALESCE(properties, jsonb_build_object())::text,
                    ST_AsGeoJSON(ST_Transform(geom, 4326))::text
-            FROM gis."{tableName}"
-            WHERE geom IS NOT NULL
+            FROM helpdesk_gis.features
+            WHERE layer_id = @id AND geom IS NOT NULL
               AND (@pattern::text IS NULL OR feature_id ILIKE @pattern OR properties::text ILIKE @pattern)
             ORDER BY feature_id
             LIMIT @limit
             """;
         await using var cmd = new NpgsqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("pattern", NpgsqlTypes.NpgsqlDbType.Text, (object?)pattern ?? DBNull.Value);
         cmd.Parameters.AddWithValue("limit", limit);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
@@ -213,23 +233,23 @@ public sealed partial class WebGisReader : IAsyncDisposable
         await using (var timeout = new NpgsqlCommand($"SET LOCAL statement_timeout = {TileTimeoutMs}", conn, tx))
             await timeout.ExecuteNonQueryAsync(ct);
 
-        string? tableName;
+        bool layerExists;
         await using (var find = new NpgsqlCommand(
-            "SELECT table_name FROM app.layers WHERE id = @id AND state = 'READY' AND layer_type = 'VECTOR' AND is_visible = true",
+            "SELECT id::text FROM helpdesk_gis.layers WHERE id = @id AND state = 'READY' AND layer_type = 'VECTOR' AND is_visible = true",
             conn, tx))
         {
             find.Parameters.AddWithValue("id", id);
-            tableName = await find.ExecuteScalarAsync(ct) as string;
+            layerExists = await find.ExecuteScalarAsync(ct) is string;
         }
 
-        // Nama tabel hanya dari registry WebGIS dan wajib berpola layer_<32 hex>.
-        if (tableName == null || !LayerTablePattern().IsMatch(tableName)) return TileResult.NotFound;
+        // Layer aktif harus terdaftar di katalog HelpDesk.
+        if (!layerExists) return TileResult.NotFound;
 
-        var sql = $"""
+        const string sql = """
             WITH bounds AS (SELECT ST_TileEnvelope(@z, @x, @y) AS geom),
             candidates AS MATERIALIZED (
-              SELECT source.* FROM gis."{tableName}" AS source CROSS JOIN bounds
-              WHERE source.geom && ST_Transform(ST_Expand(bounds.geom, (ST_XMax(bounds.geom)-ST_XMin(bounds.geom))*64/4096),4326)
+              SELECT source.* FROM helpdesk_gis.features AS source CROSS JOIN bounds
+              WHERE source.layer_id = @id AND source.geom && ST_Transform(ST_Expand(bounds.geom, (ST_XMax(bounds.geom)-ST_XMin(bounds.geom))*64/4096),4326)
               LIMIT @limit
             ), total AS (SELECT count(*)::integer AS feature_count FROM candidates),
             features AS (
@@ -247,6 +267,7 @@ public sealed partial class WebGisReader : IAsyncDisposable
         try
         {
             await using var cmd = new NpgsqlCommand(sql, conn, tx);
+            cmd.Parameters.AddWithValue("id", id);
             cmd.Parameters.AddWithValue("z", z);
             cmd.Parameters.AddWithValue("x", x);
             cmd.Parameters.AddWithValue("y", y);
@@ -280,7 +301,7 @@ public sealed partial class WebGisReader : IAsyncDisposable
         if (StorageRoot == null) return TileResult.NotFound;
 
         await using var cmd = source.CreateCommand("""
-            SELECT storage_metadata::text FROM app.layers
+            SELECT storage_metadata::text FROM helpdesk_gis.layers
             WHERE id = @id AND layer_type = 'RASTER' AND state = 'READY' AND is_visible = true
             """);
         cmd.Parameters.AddWithValue("id", id);
@@ -300,7 +321,7 @@ public sealed partial class WebGisReader : IAsyncDisposable
         // <root>/rasters/<layerId>/<artifactId>/tiles/<z>/<x>/<y>.png (lihat WebGIS src/server/storage/raster.ts).
         var path = Path.GetFullPath(Path.Combine(StorageRoot, "rasters", id.ToString("D"), artifactId.ToString("D"),
             "tiles", z.ToString(), x.ToString(), $"{y}.png"));
-        if (!path.StartsWith(StorageRoot, StringComparison.OrdinalIgnoreCase)) return TileResult.NotFound;
+        if (!path.StartsWith(Path.TrimEndingDirectorySeparator(StorageRoot) + Path.DirectorySeparatorChar, StringComparison.Ordinal)) return TileResult.NotFound;
 
         var info = new FileInfo(path);
         if (!info.Exists) return TileResult.Ok(TransparentTile);
@@ -310,11 +331,53 @@ public sealed partial class WebGisReader : IAsyncDisposable
         return data.AsSpan(0, 8).SequenceEqual(PngSignature) ? TileResult.Ok(data) : TileResult.NotFound;
     }
 
-    private NpgsqlDataSource Require() =>
-        dataSource ?? throw new InvalidOperationException("ConnectionStrings:WebGis belum diisi.");
+    internal async Task<JsonArray> ListUploadedLayersAsync(CancellationToken ct)
+    {
+        if (dataSource == null) return new JsonArray();
+        await using var command = dataSource.CreateCommand("""
+            SELECT coalesce(jsonb_agg(jsonb_build_object('id', (storage_metadata->>'helpdeskEditId')::bigint,
+                'layerId', id, 'layerName', name, 'layerType', layer_type, 'updatedAt', updated_at,
+                'properties', storage_metadata - 'helpdeskEditId' - 'managedBy' - 'sourceOid' - 'previewOid')
+                ORDER BY (storage_metadata->>'helpdeskEditId')::bigint DESC), '[]'::jsonb)::text
+            FROM helpdesk_gis.layers
+            WHERE state = 'READY' AND is_visible AND storage_metadata->>'helpdeskEditId' ~ '^[0-9]+$'
+            """);
+        return JsonNode.Parse((string)(await command.ExecuteScalarAsync(ct))!)!.AsArray();
+    }
 
-    [GeneratedRegex("^layer_[0-9a-f]{32}$")]
-    private static partial Regex LayerTablePattern();
+    internal async Task<byte[]?> ReadRasterUploadAsync(Guid id, string kind, CancellationToken ct)
+    {
+        if (dataSource == null) return null;
+        var key = kind switch { "preview" => "previewOid", "tiff" => "sourceOid", _ => null };
+        if (key == null) return null;
+        await using var command = dataSource.CreateCommand("""
+            SELECT lo_get((storage_metadata->>@key)::oid) FROM helpdesk_gis.layers
+            WHERE id = @id AND layer_type = 'RASTER' AND state = 'READY' AND is_visible
+                AND storage_metadata->>'managedBy' = @marker
+            """);
+        command.Parameters.AddWithValue("id", id);
+        command.Parameters.AddWithValue("key", key);
+        command.Parameters.AddWithValue("marker", GisLayerPublisher.RasterDatabaseMarker);
+        return await command.ExecuteScalarAsync(ct) as byte[];
+    }
+
+    internal async Task<string?> ReadVectorCollectionAsync(Guid id, CancellationToken ct)
+    {
+        if (dataSource == null) return null;
+        await using var command = dataSource.CreateCommand("""
+            SELECT jsonb_build_object('type', 'FeatureCollection', 'features',
+                coalesce((SELECT jsonb_agg(jsonb_build_object('type', 'Feature', 'id', feature_id,
+                    'geometry', ST_AsGeoJSON(geom, 15)::jsonb, 'properties', coalesce(properties, '{}'::jsonb)) ORDER BY feature_id)
+                    FROM helpdesk_gis.features WHERE layer_id = @id), '[]'::jsonb))::text
+            FROM helpdesk_gis.layers WHERE id = @id AND layer_type = 'VECTOR' AND state = 'READY' AND is_visible
+            """);
+        command.Parameters.AddWithValue("id", id);
+        return await command.ExecuteScalarAsync(ct) as string;
+    }
+
+    private NpgsqlDataSource Require() =>
+        dataSource ?? throw new InvalidOperationException("Koneksi GIS HelpDesk belum dikonfigurasi.");
+
 
     public async ValueTask DisposeAsync()
     {

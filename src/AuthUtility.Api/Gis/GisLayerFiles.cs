@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 namespace AuthUtility.Api.Gis;
@@ -16,7 +17,18 @@ internal sealed partial class GisLayerFiles(IConfiguration configuration)
     {
         using var workspace = new Workspace();
         var source = workspace.PathFor("source.geojson");
-        await File.WriteAllTextAsync(source, geojson, ct);
+        var collection = JsonNode.Parse(geojson)!.AsObject();
+        foreach (var feature in collection["features"]!.AsArray())
+        {
+            if (feature?["id"] is not { } id) continue;
+            if (feature["properties"] is not JsonObject props)
+            {
+                props = new JsonObject();
+                feature["properties"] = props;
+            }
+            props["feature_id"] = id.ToString();
+        }
+        await File.WriteAllTextAsync(source, collection.ToJsonString(), ct);
         await RunAsync("ogr2ogr", ct, "-if", "GeoJSON", "-f", "ESRI Shapefile", "-a_srs", "EPSG:4326",
             "-lco", "ENCODING=UTF-8", workspace.PathFor("layer.shp"), source);
         using var output = new MemoryStream();

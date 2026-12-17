@@ -10,7 +10,7 @@ public partial class LayananController
 {
     [HttpGet("~/api/divisi/{division}/dashboard")]
     public async Task<IActionResult> GetDivisionDashboard(string division, DateOnly? dateFrom, DateOnly? dateTo,
-        [FromServices] IPermissionService permissions)
+        [FromServices] IPermissionService permissions, CancellationToken ct = default)
     {
         division=division.ToLowerInvariant();
         if(division is not ("gis" or "nat")) return NotFound();
@@ -29,9 +29,16 @@ public partial class LayananController
         var ids=access.Menus.Values.Where(m=>access.GetDivision(m.Id)?.Id==root.Id || m.Id==root.Id).Select(m=>m.Id).ToList();
         var startUtc=DateTime.SpecifyKind(from.ToDateTime(TimeOnly.MinValue).AddHours(-7),DateTimeKind.Utc);
         var endUtc=DateTime.SpecifyKind(to.AddDays(1).ToDateTime(TimeOnly.MinValue).AddHours(-7),DateTimeKind.Utc);
-        var records=await QueryVisible(access,false,ids,startUtc,endUtc);
         var kinds=await db.LynJenisPermintaan.AsNoTracking().Where(k=>k.Active && k.DivisionMenuId==root.Id)
-            .OrderBy(k=>k.SortOrder).ThenBy(k=>k.Name).Select(k=>new DashboardKind(k.Id,k.Code,k.Name)).ToListAsync();
+            .OrderBy(k=>k.SortOrder).ThenBy(k=>k.Name).Select(k=>new DashboardKind(k.Id,k.Code,k.Name)).ToListAsync(ct);
+        if (division == "gis" && db.Database.IsNpgsql())
+        {
+            var report = await LynReportReader.ReadAsync(db, access, ids, startUtc, endUtc, null, null, today, root.Name, ct);
+            return Ok(DivisionDashboardCalculator.FromAggregates(division, root.Name, from, to,
+                report.Total, report.OrderedKinds(), report.Statuses, report.PerBulan, kinds, report.Latest));
+        }
+
+        var records=await QueryVisible(access,false,ids,startUtc,endUtc);
         var rows=records.Select(r=>new ReportRow(r,root.Name,JenisName(r,access,withOther:false)));
         return Ok(DivisionDashboardCalculator.Build(division,root.Name,from,to,rows,kinds,today));
     }

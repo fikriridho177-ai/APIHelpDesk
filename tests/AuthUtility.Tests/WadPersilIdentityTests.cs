@@ -197,6 +197,28 @@ public class WadPersilIdentityTests
     }
 
     [Fact]
+    public async Task PersilMap_ResponseSerializesActiveGeometryAndAttributes()
+    {
+        await using var db = Database();
+        using var source = JsonDocument.Parse("""
+            {"type":"Feature","geometry":{"type":"Polygon","coordinates":[[[103,0],[104,0],[104,1],[103,0]]]},"properties":{"Wilayah":"W3"}}
+            """);
+        db.MstPersilGeoms.AddRange(
+            new MstPersilGeom { Id = 1, Sumber = "RSUP", KodePersil = "A.03-05", KodeWilayah = "W4", Aktif = true, GeoJson = source.RootElement.Clone() },
+            new MstPersilGeom { Id = 2, Sumber = "RSUP", KodePersil = "B.01-01", Aktif = true });
+        await db.SaveChangesAsync();
+        var controller = new GisPersilController(db, new PersilMasterSyncService(db, new FakeSourceReader()), new AllowAllPermissions());
+
+        var result = Assert.IsType<OkObjectResult>(await controller.ListPersilGeom("RSUP", null));
+        using var response = JsonDocument.Parse(JsonSerializer.Serialize(result.Value));
+        var features = response.RootElement.GetProperty("features");
+        Assert.Equal(2, features.GetArrayLength());
+        Assert.Equal("Polygon", features[0].GetProperty("geometry").GetProperty("type").GetString());
+        Assert.Equal("W4", features[0].GetProperty("properties").GetProperty("Wilayah").GetString());
+        Assert.Equal(JsonValueKind.Null, features[1].GetProperty("geometry").ValueKind);
+    }
+
+    [Fact]
     public async Task Sync_RepeatedRuns_KeepMasterIds_AndDeactivateInsteadOfDelete()
     {
         await using var db = Database();
