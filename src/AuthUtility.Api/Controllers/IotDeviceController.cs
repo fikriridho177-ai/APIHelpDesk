@@ -547,10 +547,22 @@ public class IotDeviceController(
             var payloads = await ReadPayloads(cmd);
 
             if (payloads.Count == 0)
-                return NotFound(new
+            {
+                // Riwayat paket adalah daftar: rentang yang kosong berarti 200 dengan data kosong.
+                // Hanya /latest (satu objek) yang masih layak dianggap tidak ditemukan.
+                if (latest)
+                    return NotFound(new
+                    {
+                        message = "Belum ada paket tersimpan untuk logger ini."
+                    });
+
+                return Ok(new
                 {
-                    message = "Belum ada data untuk logger ini."
+                    loggerId,
+                    total = 0,
+                    data = Array.Empty<object>()
                 });
+            }
 
             var results = payloads
                 .Select(p => format == "detail"
