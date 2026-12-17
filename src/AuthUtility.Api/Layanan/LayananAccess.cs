@@ -72,6 +72,14 @@ public class LayananAccess
         };
     }
 
+    internal bool AllDepartments => IsSuperAdmin || _allDepartments;
+    internal IReadOnlySet<int> DepartmentIds => _departmentIds;
+
+    internal int[] HandlerMenuIds() => Menus.Values
+        .Where(menu => !menu.Code.StartsWith(PageCodePrefix) && IsHandler(menu.Id))
+        .Select(menu => menu.Id)
+        .ToArray();
+
     // Sub-layanan = menu tipe MENU dengan route /layanan/... atau kode LYN_...
     // Halaman PMT_ (Approval, Master Jenis, ...) bukan layanan walau route-nya dipindah ke /layanan/...
     public bool IsService(UtlMenu menu) =>
@@ -124,7 +132,7 @@ public class LayananAccess
     // Akses Departemen: departemen pemohon termasuk departemen yang diizinkan untuk grup user.
     public bool InDepartmentScope(string? requesterDeptId)
     {
-        if (IsSuperAdmin || _allDepartments) return true;
+        if (AllDepartments) return true;
         return int.TryParse(requesterDeptId?.Trim(), out var deptId) && _departmentIds.Contains(deptId);
     }
 

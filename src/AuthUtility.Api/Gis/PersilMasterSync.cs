@@ -270,9 +270,16 @@ public sealed record TmatSyncResult(
 // lat/lng 0 -> NULL, Aktif = NOT NotActive, Status kelapa -> StatusLahan (atribut, bukan workflow).
 public class PersilMasterSyncService(AppDbContext db, IPersilMasterSourceReader source)
 {
+    private void EnsureHelpDeskTarget()
+    {
+        if (db.Database.IsRelational() && !GisHelpDeskWriteAttribute.IsTarget(db))
+            throw new InvalidOperationException("Sinkronisasi GIS hanya boleh mengubah PostgreSQL helpdeskasd.");
+    }
+
     public async Task<IReadOnlyList<PersilSyncSourceResult>> SyncAsync(
         string? sumber = null, CancellationToken ct = default)
     {
+        EnsureHelpDeskTarget();
         var keys = string.IsNullOrWhiteSpace(sumber)
             ? source.SumberKeys.ToList()
             : new List<string> { sumber.Trim().ToUpperInvariant() };
@@ -409,6 +416,7 @@ public class PersilMasterSyncService(AppDbContext db, IPersilMasterSourceReader 
     // Titik TMAT MyPAD -> "MstWadObject" Module='TMAT', Code='TMAT-###' (upsert by Module+Code).
     public async Task<TmatSyncResult> SyncTmatAsync(CancellationToken ct = default)
     {
+        EnsureHelpDeskTarget();
         var points = await source.ReadTmatAsync(ct);
         var now = DateTime.UtcNow;
         var existing = await db.WadObjects.Where(x => x.Module == "TMAT").ToListAsync(ct);

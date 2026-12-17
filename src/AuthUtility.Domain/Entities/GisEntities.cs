@@ -1,16 +1,15 @@
 namespace AuthUtility.Domain.Entities;
 
-// Staging edit layer WebGIS (Tahap 2) — disimpan di helpdeskasd, bukan di DB WebGIS.
-// Alur: DRAF -> MENUNGGU_PERIKSA -> DIPUBLIKASIKAN | PERLU_PERBAIKAN (review tim GIS).
-// Publish fisik ke app.layers/gis.layer_* hanya bila ConnectionStrings:WebGisWrite diisi.
+// Draf dan riwayat pengajuan GIS. Hasil publikasi dibaca dari penyimpanan aktif HelpDesk.
 public class GisLayerEdit
 {
     public long Id { get; set; }
 
     // Tiket layanan GIS (TrnLynRequest, menu divisi LYN_GIS) yang menaungi edit.
     public long? TicketId { get; set; }
+    public Guid? BatchId { get; set; }
 
-    // id app.layers (WebGIS) + snapshot nama layer saat draft dibuat.
+    // ID katalog aktif HelpDesk atau ID tetap layer persil, beserta snapshot nama.
     public Guid LayerId { get; set; }
     public string LayerName { get; set; } = "";
 
@@ -37,7 +36,7 @@ public class GisLayerEdit
     public DateTime? ReviewedAt { get; set; }
     public string? ReviewNote { get; set; }
 
-    // NONE | PUBLISHED | MENUNGGU_WEBGIS | FAILED
+    // NONE | PUBLISHED | FAILED. Data lama dapat menyimpan status publikasi historis.
     public string PublishState { get; set; } = "NONE";
     public string? PublishNote { get; set; }
 
@@ -45,6 +44,13 @@ public class GisLayerEdit
     public string CreatedByName { get; set; } = "";
     public DateTime CreatedAt { get; set; }
     public DateTime? UpdatedAt { get; set; }
+}
+
+public class WorkflowNoticeRead
+{
+    public int UserId { get; set; }
+    public string Stream { get; set; } = "";
+    public long EventId { get; set; }
 }
 
 public static class GisEditStatus

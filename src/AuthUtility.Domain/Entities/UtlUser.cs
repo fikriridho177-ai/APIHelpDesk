@@ -24,6 +24,13 @@ public class UtlUser
 
     public int? CompanyId { get; set; }
 
+    // Snapshot atribut karyawan PKBPayroll (vwMstKaryawanPkbJkt) saat input Master User.
+    public string? JabatanName { get; set; }
+
+    public string? Bagian { get; set; }
+
+    public string? Departemen { get; set; }
+
     public UtlGroup? Group { get; set; }
 
     public bool Active { get; set; } = true;

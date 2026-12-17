@@ -6,7 +6,7 @@ namespace AuthUtility.Api.Gis;
 
 internal static class GisPointShapefile
 {
-    public static byte[] Write(double x, double y, string code)
+    public static byte[] Write(double x, double y, string code, string? featureId = null)
     {
         using var output = new MemoryStream();
         using (var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
@@ -32,21 +32,30 @@ internal static class GisPointShapefile
                 var date = DateTime.UtcNow;
                 dbf.Write(new[] { (byte)3, (byte)(date.Year - 1900), (byte)date.Month, (byte)date.Day });
                 dbf.Write(1);
-                dbf.Write((short)65);
-                dbf.Write((short)(width + 1));
+                var fields = featureId == null
+                    ? new[] { ("CODE", code) }
+                    : new[] { ("CODE", code), ("feature_id", featureId) };
+                dbf.Write((short)(33 + 32 * fields.Length));
+                dbf.Write((short)(width * fields.Length + 1));
                 dbf.Write(new byte[20]);
-                dbf.Write("CODE"u8);
-                dbf.Write(new byte[7]);
-                dbf.Write((byte)'C');
-                dbf.Write(0);
-                dbf.Write((byte)width);
-                dbf.Write(new byte[15]);
+                foreach (var (name, _) in fields)
+                {
+                    dbf.Write(Encoding.ASCII.GetBytes(name));
+                    dbf.Write(new byte[11 - name.Length]);
+                    dbf.Write((byte)'C');
+                    dbf.Write(0);
+                    dbf.Write((byte)width);
+                    dbf.Write(new byte[15]);
+                }
                 dbf.Write((byte)0x0D);
                 dbf.Write((byte)' ');
-                var field = new byte[width];
-                Array.Fill(field, (byte)' ');
-                Encoding.UTF8.GetEncoder().Convert(code.AsSpan(), field, true, out _, out _, out _);
-                dbf.Write(field);
+                foreach (var (_, value) in fields)
+                {
+                    var field = new byte[width];
+                    Array.Fill(field, (byte)' ');
+                    Encoding.UTF8.GetEncoder().Convert(value.AsSpan(), field, true, out _, out _, out _);
+                    dbf.Write(field);
+                }
                 dbf.Write((byte)0x1A);
             }
             using (var prj = Open(zip, "prj"))

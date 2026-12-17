@@ -43,7 +43,10 @@ public class UsersController(
                 x.GroupId,
                 x.Group!.Name,
                 x.Active,
-                x.MustChangePassword
+                x.MustChangePassword,
+                x.JabatanName,
+                x.Bagian,
+                x.Departemen
             ))
             .ToListAsync();
 
@@ -84,6 +87,9 @@ public class UsersController(
             RegNo = r.RegNo,
             DeptId = r.DeptId,
             CompanyId = r.CompanyId,
+            JabatanName = r.JabatanName,
+            Bagian = r.Bagian,
+            Departemen = r.Departemen,
             GroupId = r.GroupId,
             Active = r.Active,
             MustChangePassword = true
@@ -136,6 +142,9 @@ public class UsersController(
         user.RegNo = r.RegNo;
         user.DeptId = r.DeptId;
         user.CompanyId = r.CompanyId;
+        user.JabatanName = r.JabatanName;
+        user.Bagian = r.Bagian;
+        user.Departemen = r.Departemen;
         user.GroupId = r.GroupId;
         user.Active = r.Active;
 

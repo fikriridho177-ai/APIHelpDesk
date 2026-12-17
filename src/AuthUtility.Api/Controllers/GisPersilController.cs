@@ -13,6 +13,7 @@ namespace AuthUtility.Api.Controllers;
 [ApiController]
 [Route("api/gis")]
 [Authorize]
+[GisHelpDeskWrite]
 public class GisPersilController(
     AppDbContext db,
     PersilMasterSyncService sync,
@@ -271,7 +272,7 @@ public class GisPersilController(
         // Nilai GeoJSON lama hanya dipakai bila kolomnya kosong, supaya legenda, tooltip dan popup membaca nama field yang sama.
         var features = rows.Select(r =>
         {
-            System.Text.Json.JsonElement geometry = default;
+            System.Text.Json.JsonElement? geometry = null;
             System.Text.Json.JsonElement jsonProps = default;
             if (r.GeoJson.HasValue && r.GeoJson.Value.ValueKind == System.Text.Json.JsonValueKind.Object)
             {
@@ -335,7 +336,7 @@ public class GisPersilController(
                 type = "Feature",
                 id = r.Id,
                 geometry,
-                properties = mergedDoc.RootElement,
+                properties = mergedDoc.RootElement.Clone(),
             };
         });
 

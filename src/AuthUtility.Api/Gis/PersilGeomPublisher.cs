@@ -15,6 +15,8 @@ public sealed class PersilGeomPublisher(AppDbContext db)
     public async Task<PublishOutcome> ApplyAsync(string sumber, string operation, string? target,
         string? featureGeojson, string? properties, CancellationToken ct = default)
     {
+        if (db.Database.IsRelational() && !GisHelpDeskWriteAttribute.IsTarget(db))
+            return Fail("Publikasi persil hanya boleh mengubah PostgreSQL helpdeskasd.");
         if (string.IsNullOrWhiteSpace(sumber)) return Fail("Sumber persil kosong.");
         var normalizedSumber = sumber.Trim().ToUpperInvariant();
         var props = ReadProperties(properties);
@@ -44,7 +46,8 @@ public sealed class PersilGeomPublisher(AppDbContext db)
                     var (kode, blok) = (row.KodePersil, row.KodeBlok);
                     var (w, s, e, n) = (row.BboxWest, row.BboxSouth, row.BboxEast, row.BboxNorth);
                     var kembar = await db.MstPersilGeoms.AsNoTracking().FirstOrDefaultAsync(x => x.Sumber == normalizedSumber
-                        && x.KodePersil == kode && x.KodeBlok == blok
+                        && x.Aktif && x.KodePersil == kode && x.KodeBlok == blok
+                        && x.KodeWilayah == row.KodeWilayah && x.KodeDivisi == row.KodeDivisi
                         && x.BboxWest == w && x.BboxSouth == s && x.BboxEast == e && x.BboxNorth == n, ct);
                     if (kembar != null) return new PublishOutcome(true, "PUBLISHED", kembar.Id.ToString());
                 }

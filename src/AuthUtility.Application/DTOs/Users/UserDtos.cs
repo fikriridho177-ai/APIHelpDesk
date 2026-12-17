@@ -21,6 +21,12 @@ public class UpdateUserRequest
 
     public int? CompanyId { get; set; }
 
+    public string? JabatanName { get; set; }
+
+    public string? Bagian { get; set; }
+
+    public string? Departemen { get; set; }
+
     public bool Active { get; set; }
 
     public string? Password { get; set; }
@@ -46,6 +52,12 @@ public class CreateUserRequest
 
     public int? CompanyId { get; set; }
 
+    public string? JabatanName { get; set; }
+
+    public string? Bagian { get; set; }
+
+    public string? Departemen { get; set; }
+
     public bool Active { get; set; }
 
     public string Password { get; set; } = "";
@@ -64,5 +76,8 @@ public record UserDto(
     int GroupId,
     string GroupName,
     bool Active,
-    bool MustChangePassword
+    bool MustChangePassword,
+    string? JabatanName,
+    string? Bagian,
+    string? Departemen
 );

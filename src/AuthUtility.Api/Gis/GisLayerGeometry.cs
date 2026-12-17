@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace AuthUtility.Api.Gis;
 
@@ -8,7 +9,17 @@ public static class GisLayerGeometry
     private const double Radius = 6371008.8;
     private const double Radians = Math.PI / 180;
 
-    public static object Analyze(JsonElement data, string geometryType)
+    public sealed record Metrics(
+        [property: JsonPropertyName("extent")] double[] Extent,
+        [property: JsonPropertyName("areaSquareMeters")] double AreaSquareMeters,
+        [property: JsonPropertyName("lengthMeters")] double LengthMeters,
+        [property: JsonPropertyName("centroid")] double[] Centroid,
+        [property: JsonPropertyName("featureCount")] int FeatureCount,
+        [property: JsonPropertyName("areaHa")] double? AreaHa,
+        [property: JsonPropertyName("lineLengthMeters")] double? LineLengthMeters,
+        [property: JsonPropertyName("perimeterMeters")] double? PerimeterMeters);
+
+    public static Metrics Analyze(JsonElement data, string geometryType)
     {
         var analysis = new Analysis(geometryType);
         if (data.ValueKind == JsonValueKind.Object &&
@@ -200,11 +211,14 @@ public static class GisLayerGeometry
         private static double Cross((double X, double Y) a, (double X, double Y) b, (double X, double Y) c) =>
             (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X);
 
-        public object Result()
+        public Metrics Result()
         {
             if (features == 0 || weight <= 0)
                 throw new InvalidDataException("Dataset tidak memiliki geometri yang valid.");
-            return new { extent, areaSquareMeters = area, lengthMeters = length, centroid = new[] { centerX / weight, centerY / weight }, featureCount = features };
+            return new(extent, area, length, [centerX / weight, centerY / weight], features,
+                geometryType == "Polygon" ? area / 10_000 : null,
+                geometryType == "LineString" ? length : null,
+                geometryType == "Polygon" ? length : null);
         }
     }
 }

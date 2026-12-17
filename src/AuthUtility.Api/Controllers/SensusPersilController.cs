@@ -21,15 +21,15 @@ public class SensusPersilController(
 
     // GET api/sensus/persil?sumber=KLP&wilayah=W01&search=abc
     [HttpGet]
-    public async Task<IActionResult> Get(string sumber, string? wilayah, string? search)
+    public async Task<IActionResult> Get(string sumber, string? wilayah, string? search, bool gis = false)
     {
-        if (!await CanRead()) return Forbid();
+        if (!await CanRead(gis)) return Forbid();
         var source = PersilReader.Find(sumber);
-        if (source == null) return BadRequest(new { message = "Sumber data tidak dikenal." });
+        if (source == null || gis && source.ConnectionName == null) return BadRequest(new { message = "Sumber data tidak dikenal." });
 
         try
         {
-            var rows = await reader.ListAsync(source, wilayah, search, withDetail: true);
+            var rows = await reader.ListAsync(source, wilayah, search, withDetail: !gis);
             var terpotong = rows.Count > PersilReader.MaxRows;
             if (terpotong) rows.RemoveAt(rows.Count - 1);
 
@@ -43,11 +43,11 @@ public class SensusPersilController(
 
     // GET api/sensus/persil/wilayah?sumber=KLP  -> daftar KodeWilayah untuk filter.
     [HttpGet("wilayah")]
-    public async Task<IActionResult> GetWilayah(string sumber)
+    public async Task<IActionResult> GetWilayah(string sumber, bool gis = false)
     {
-        if (!await CanRead()) return Forbid();
+        if (!await CanRead(gis)) return Forbid();
         var source = PersilReader.Find(sumber);
-        if (source == null) return BadRequest(new { message = "Sumber data tidak dikenal." });
+        if (source == null || gis && source.ConnectionName == null) return BadRequest(new { message = "Sumber data tidak dikenal." });
 
         try
         {
@@ -59,7 +59,8 @@ public class SensusPersilController(
         }
     }
 
-    private Task<bool> CanRead() => permissions.HasPermissionAsync(User, SnsMenu.MasterLokasi, MenuPermission.Read);
+    private Task<bool> CanRead(bool gis) => permissions.HasPermissionAsync(User,
+        gis ? GisController.MenuCode : SnsMenu.MasterLokasi, MenuPermission.Read);
 
     public static ObjectResult SourceError(ILogger logger, PersilReader.Source source, Exception error)
     {

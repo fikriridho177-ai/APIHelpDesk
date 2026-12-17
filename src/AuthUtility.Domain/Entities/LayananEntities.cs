@@ -133,6 +133,9 @@ public class LynRequest
 // Riwayat status & catatan pengajuan.
 public class LynRequestLog
 {
+    public long? GisEditId { get; set; }
+    public string? GisCompany { get; set; }
+
     public long Id { get; set; }
 
     public long RequestId { get; set; }
