@@ -54,8 +54,9 @@ public class IotMonitoringController(
     }
 
     // GET /api/iot/monitoring
-    // GET /api/iot/monitoring?sourceType=VENDOR
-    // GET /api/iot/monitoring?sourceType=INTERNAL
+    // GET /api/iot/monitoring?sourceType=Internal
+    // GET /api/iot/monitoring?sourceType=LPA
+    // GET /api/iot/monitoring?sourceType=Sinaubumi
     [HttpGet]
     public async Task<IActionResult> GetMonitoring(
         [FromQuery] string? sourceType = null)
@@ -63,20 +64,23 @@ public class IotMonitoringController(
         if (!await HasAccess())
             return Forbid();
 
-        sourceType = sourceType?.Trim().ToUpperInvariant();
+        sourceType = sourceType?.Trim();
 
         if (string.IsNullOrWhiteSpace(sourceType))
+        {
             sourceType = null;
-
-        if (sourceType != null &&
-            sourceType != "VENDOR" &&
-            sourceType != "INTERNAL")
+        }
+        else if (!IotSourceTypes.IsKnown(sourceType))
         {
             return BadRequest(new
             {
-                message = "sourceType harus VENDOR atau INTERNAL."
+                message = $"sourceType harus {IotSourceTypes.Usage}."
             });
         }
+
+        var sourceFilter = sourceType is null
+            ? "TRUE"
+            : IotSourceTypes.BuildPredicate("L.\"SourceType\"", sourceType);
 
         var sql = $"""
             SELECT
@@ -123,8 +127,7 @@ public class IotMonitoringController(
                 ON V."RawID" = H."RawID"
 
             WHERE
-                (@sourceType::text IS NULL
-                    OR L."SourceType" = @sourceType::text)
+                {sourceFilter}
 
             ORDER BY
                 L."SourceType",
@@ -143,12 +146,6 @@ public class IotMonitoringController(
             await using var command = connection.CreateCommand();
             command.CommandText = sql;
             command.CommandTimeout = 60;
-
-            var parameter = command.CreateParameter();
-            parameter.ParameterName = "@sourceType";
-            parameter.DbType = DbType.String;
-            parameter.Value = (object?)sourceType ?? DBNull.Value;
-            command.Parameters.Add(parameter);
 
             await using var reader =
                 await command.ExecuteReaderAsync(

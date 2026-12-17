@@ -54,7 +54,7 @@ public class IotDeviceController(
     }
 
     // =====================================================
-    // GET /api/iot/devices?sourceType=INTERNAL
+    // GET /api/iot/devices?sourceType=Internal|LPA|Sinaubumi
     // =====================================================
     [HttpGet]
     public async Task<IActionResult> GetDevices(
@@ -62,26 +62,27 @@ public class IotDeviceController(
     {
         if (!await HasAccess()) return Forbid();
 
-        sourceType = sourceType?.Trim().ToUpperInvariant();
-        if (sourceType == "") sourceType = null;
+        sourceType = sourceType?.Trim();
 
-        if (sourceType is not null
-            and not "VENDOR"
-            and not "INTERNAL")
+        if (!string.IsNullOrWhiteSpace(sourceType) && !IotSourceTypes.IsKnown(sourceType))
         {
             return BadRequest(new
             {
-                message = "sourceType harus VENDOR atau INTERNAL."
+                message = $"sourceType harus {IotSourceTypes.Usage}."
             });
         }
 
-        const string sql = """
+        var sourceFilter = string.IsNullOrWhiteSpace(sourceType)
+            ? "TRUE"
+            : IotSourceTypes.BuildPredicate("\"SourceType\"", sourceType!);
+
+        var sql = $"""
             SELECT
                 "LoggerID", "LoggerCode", "NamaLogger",
                 "SourceType", "Lokasi", "Latitude", "Longitude",
                 "Controller", "Communication", "IntervalMenit", "Aktif"
             FROM "MstLogger"
-            WHERE (@sourceType::text IS NULL OR "SourceType" = @sourceType::text)
+            WHERE {sourceFilter}
             ORDER BY "SourceType", "NamaLogger";
             """;
 
@@ -94,7 +95,6 @@ public class IotDeviceController(
             await using var cmd = connection.CreateCommand();
             cmd.CommandText = sql;
             cmd.CommandTimeout = 30;
-            AddParam(cmd, "@sourceType", sourceType, DbType.String);
 
             await using var reader =
                 await cmd.ExecuteReaderAsync(HttpContext.RequestAborted);
