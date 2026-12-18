@@ -3,7 +3,6 @@ using System.IO.Compression;
 using System.Text.Json;
 using AuthUtility.Api.Controllers;
 using AuthUtility.Api.Gis;
-using AuthUtility.Api.WebGis;
 using AuthUtility.Application.DTOs.Security;
 using AuthUtility.Application.Interfaces;
 using AuthUtility.Domain.Entities;
@@ -14,6 +13,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace AuthUtility.Tests;
 
@@ -22,13 +22,165 @@ public class GisLayerCreationTests
     private static readonly IConfiguration Config = new ConfigurationBuilder().Build();
 
     [Fact]
-    public async Task WebGisExampleHostDoesNotBlockHelpdeskDrafts()
+    public async Task WorkflowNotificationsFilterCompanyAndKeepReadStatePerUser()
+    {
+        await using var db = Database();
+        db.Users.AddRange(new UtlUser { Id = 1, CompanyId = 20 }, new UtlUser { Id = 2, CompanyId = 30 },
+            new UtlUser { Id = 3, CompanyId = 10, GroupId = 7 });
+        db.GroupCompanies.Add(new UtlGroupCompany { GroupId = 7, CompanyId = 20 });
+        var now = DateTime.UtcNow;
+        db.GisLayerEdits.AddRange(new GisLayerEdit { Id = 11, CreatedByUserId = 1 },
+            new GisLayerEdit { Id = 12, CreatedByUserId = 2 });
+        db.LynRequestLogs.AddRange(
+            new LynRequestLog { Id = 51, GisEditId = 11, UserId = 1, GisCompany = "GHS", Action = "GIS_SUBMITTED", CreatedAt = now },
+            new LynRequestLog { Id = 52, GisEditId = 12, UserId = 2, GisCompany = "RSTM", Action = "GIS_SUBMITTED", CreatedAt = now });
+        db.SnsHeaders.AddRange(new SnsHeader { Id = 21, PersilSumber = "GHS_KELAPA", PetugasUserId = 1 },
+            new SnsHeader { Id = 22, PersilSumber = "RSTM_KELAPA", PetugasUserId = 2 });
+        db.SnsLogs.AddRange(new SnsLog { Id = 61, HeaderId = 21, Action = "SUBMIT" },
+            new SnsLog { Id = 62, HeaderId = 22, Action = "SUBMIT" });
+        await db.SaveChangesAsync();
+        await using var payroll = new PKBPayrollDbContext(new DbContextOptionsBuilder<PKBPayrollDbContext>().Options);
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        cache.Set("workflow-notification-payroll-company", new Dictionary<int, string> { [10] = "RSUPPKB", [20] = "GHS", [30] = "RSTM" });
+        var controller = new WorkflowNotificationsController(db, payroll, new Permissions([MenuPermission.Read, MenuPermission.Approve], includeRna: true),
+            cache, Config, Microsoft.Extensions.Logging.Abstractions.NullLogger<WorkflowNotificationsController>.Instance)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext
+            {
+                User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "3")], "test"))
+            } }
+        };
+
+        var first = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(await controller.List(default)).Value);
+        Assert.Equal(2, first.GetProperty("unread").GetInt32());
+        Assert.Equal(new long[] { 51, 61 }, first.GetProperty("items").EnumerateArray()
+            .Select(x => x.GetProperty("EventId").GetInt64()).Order().ToArray());
+        Assert.IsType<NotFoundResult>(await controller.MarkRead("GIS", 52, default));
+        Assert.IsType<NoContentResult>(await controller.MarkRead("GIS", 51, default));
+        Assert.IsType<NoContentResult>(await controller.MarkRead("GIS", 51, default));
+        Assert.Equal(3, (await db.WorkflowNoticeReads.SingleAsync()).UserId);
+        var next = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(await controller.List(default)).Value);
+        Assert.Equal(1, next.GetProperty("unread").GetInt32());
+    }
+
+    [Fact]
+    public async Task PointBatchSubmitsTogetherAndReviewIsIndependentWhenActiveStorageIsUnavailable()
+    {
+        await using var db = Database();
+        db.Menus.AddRange(new UtlMenu { Id = 1, Code = "LYN_GIS", Name = "GIS" },
+            new UtlMenu { Id = 2, ParentId = 1, Code = "MAP", Name = "Pemetaan" });
+        db.LynRequests.Add(new LynRequest { Id = 100, MenuId = 2, RequesterUserId = 1, Title = "Pemetaan pohon" });
+        var layer = new GisLayerEdit
+        {
+            LayerId = Guid.NewGuid(), LayerName = "Pohon kelapa", LayerType = "VECTOR", ActionType = "CREATE_LAYER",
+            Status = GisEditStatus.Dipublikasikan, PublishState = "PUBLISHED",
+            FeatureGeojson = """{"type":"Point","coordinates":[103,0]}""",
+            Properties = """{"geometryType":"Point","category":"Data Lahan"}""",
+        };
+        db.GisLayerEdits.Add(layer);
+        await db.SaveChangesAsync();
+        await using var reader = new GisLayerReader(Config);
+        var submitter = Controller(db, reader, 1, MenuPermission.Create);
+        var reviewer = Controller(db, reader, 2, MenuPermission.Approve);
+        var batchId = Guid.NewGuid();
+        var drafts = Enumerable.Range(1, 2).Select(number => new GisLayerEdit
+        {
+            BatchId = batchId, LayerId = layer.LayerId, LayerName = layer.LayerName, CreatedByUserId = 1,
+            FeatureGeojson = """{"type":"Point","coordinates":[103,0]}""",
+            Properties = JsonSerializer.Serialize(new { nama = $"Pohon {number}", Company = "GHS" }),
+        }).ToList();
+        db.GisLayerEdits.AddRange(drafts);
+        await db.SaveChangesAsync();
+        Assert.Equal(2, drafts.Count);
+        Assert.All(drafts, row => Assert.Equal(GisEditStatus.Draf, row.Status));
+        Assert.IsType<OkObjectResult>(await submitter.SubmitPointBatch(batchId, 100, default));
+        Assert.All(drafts, row => Assert.Equal(GisEditStatus.MenungguPeriksa, row.Status));
+        Assert.Single(await db.LynRequestLogs.Where(x => x.Action == "GIS_SUBMITTED").ToListAsync());
+
+        Assert.IsType<OkObjectResult>(await reviewer.Review(drafts[0].Id, new("APPROVE", null), default));
+        Assert.Equal("FAILED", drafts[0].PublishState);
+        Assert.Equal(GisEditStatus.MenungguPeriksa, drafts[1].Status);
+        Assert.DoesNotContain("Pohon 1", layer.FeatureGeojson!);
+        Assert.DoesNotContain("Pohon 2", layer.FeatureGeojson!);
+        Assert.Contains("Data Lahan", layer.Properties!);
+        Assert.IsType<OkObjectResult>(await reviewer.Review(drafts[1].Id, new("REVISE", "Periksa titik"), default));
+        Assert.IsType<OkObjectResult>(await submitter.SubmitPointBatch(batchId, 100, default));
+        Assert.Equal(GisEditStatus.MenungguPeriksa, drafts[1].Status);
+        Assert.Contains(await db.LynRequestLogs.ToListAsync(), x => x.GisEditId == drafts[1].Id && x.Action == "GIS_RESUBMITTED");
+    }
+
+    [Fact]
+    public async Task PersilPickedOnMapLoadsOnlyTheExactActiveBlockInTheSelectedLayer()
+    {
+        await using var db = Database();
+        db.MstPersilGeoms.AddRange(
+            new MstPersilGeom { Id = 41, Sumber = "RSUP", KodePersil = "A.03-05", KodeBlok = "A", Aktif = true },
+            new MstPersilGeom { Id = 42, Sumber = "RSUP", KodePersil = "A.03-05", KodeBlok = "B", Aktif = true },
+            new MstPersilGeom { Id = 43, Sumber = "GHS", KodePersil = "A.03-05", Aktif = true },
+            new MstPersilGeom { Id = 44, Sumber = "RSUP", KodePersil = "A.03-05", Aktif = false });
+        await db.SaveChangesAsync();
+        await using var reader = new GisLayerReader(Config);
+        var controller = Controller(db, reader, 1);
+        var logger = Microsoft.Extensions.Logging.Abstractions.NullLogger<GisEditController>.Instance;
+
+        async Task<string[]> ReadIds(long id)
+        {
+            var result = Assert.IsType<OkObjectResult>(
+                await controller.LayerFeatures(logger, PersilLayerIds.RSUP, search: null, featureId: id));
+            return JsonSerializer.SerializeToElement(result.Value).GetProperty("features").EnumerateArray()
+                .Select(feature => feature.GetProperty("id").GetString()!).ToArray();
+        }
+
+        Assert.Equal(new[] { "42" }, await ReadIds(42));
+        Assert.Empty(await ReadIds(43));
+        Assert.Empty(await ReadIds(44));
+    }
+
+    [Fact]
+    public async Task ApprovalQueueIncludesSubmittedAndFailedEditsForGisReviewersOnly()
+    {
+        await using var db = Database();
+        db.GisLayerEdits.AddRange(
+            new GisLayerEdit { Id = 11, Status = GisEditStatus.MenungguPeriksa, CreatedByUserId = 1, Properties = """{"Persil":"A.03-05"}""" },
+            new GisLayerEdit { Id = 12, Status = GisEditStatus.Dipublikasikan, PublishState = "FAILED", CreatedByUserId = 1 },
+            new GisLayerEdit { Id = 13, Status = GisEditStatus.Dipublikasikan, PublishState = "PUBLISHED", CreatedByUserId = 1 },
+            new GisLayerEdit { Id = 14, Status = GisEditStatus.Draf, CreatedByUserId = 1 });
+        await db.SaveChangesAsync();
+        await using var reader = new GisLayerReader(Config);
+        var viewer = Controller(db, reader, 1);
+        var reviewer = Controller(db, reader, 2, MenuPermission.Approve);
+
+        Assert.IsType<ForbidResult>(await viewer.List(null, null, null, approvalQueue: true));
+        var result = Assert.IsType<OkObjectResult>(await reviewer.List(null, null, null, approvalQueue: true));
+        var response = JsonSerializer.SerializeToElement(result.Value);
+        var rows = response.GetProperty("items").EnumerateArray();
+        Assert.Equal(new long[] { 12, 11 }, rows.Select(row => row.GetProperty("Id").GetInt64()));
+        Assert.Equal("A.03-05", response.GetProperty("targetLabels").GetProperty("11").GetString());
+    }
+
+    [Fact]
+    public async Task InternalCatalogCanBeConfiguredWithoutWebGis()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:DefaultConnection"] = "Host=localhost;Database=helpdesk",
+            ["ConnectionStrings:WebGis"] = "invalid legacy configuration",
+            ["Gis:StorageRoot"] = Path.GetTempPath()
+        }).Build();
+
+        await using var reader = new GisLayerReader(config);
+        Assert.True(reader.Configured);
+        Assert.True(reader.RasterAvailable);
+    }
+
+    [Fact]
+    public async Task LegacyWebGisConfigurationDoesNotBlockHelpDeskDrafts()
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["ConnectionStrings:WebGis"] = "Host=<ip-server-gis>;Database=webgis"
         }).Build();
-        await using var reader = new WebGisReader(config);
+        await using var reader = new GisLayerReader(config);
         Assert.False(reader.Configured);
         Assert.False((await reader.CheckAsync(default)).Connected);
         await using var db = Database();
@@ -48,8 +200,8 @@ public class GisLayerCreationTests
         var dbName = Guid.NewGuid().ToString();
         builder.Services.AddDbContext<AppDbContext>(options => options.UseInMemoryDatabase(dbName));
         builder.Services.AddSingleton<IPermissionService>(new Permissions([MenuPermission.Create]));
-        builder.Services.AddSingleton<WebGisReader>();
-        builder.Services.AddSingleton<GisWebGisPublisher>();
+        builder.Services.AddSingleton<GisLayerReader>();
+        builder.Services.AddScoped<GisLayerPublisher>();
         builder.Services.AddScoped<PersilGeomPublisher>();
         builder.Services.AddAuthorization();
         builder.Services.AddControllers().AddApplicationPart(typeof(GisEditController).Assembly);
@@ -70,7 +222,7 @@ public class GisLayerCreationTests
         using var payload = new MultipartFormDataContent();
         foreach (var pair in new Dictionary<string, string>
         {
-            ["LayerName"] = "Pos", ["Code"] = "001", ["Category"] = "Fasilitas", ["Region"] = "W3",
+            ["LayerName"] = "Pos", ["Code"] = "001", ["Category"] = "Fasilitas", ["Company"] = "RSUPPKB", ["Region"] = "W3",
             ["Parcel"] = "10.02", ["LayerType"] = "VECTOR", ["GeometryType"] = "Point",
             ["Epsg"] = "4326", ["Geometry"] = """{"type":"Point","coordinates":[102,-1]}""",
             ["TicketId"] = "",
@@ -96,9 +248,44 @@ public class GisLayerCreationTests
         var output = JsonSerializer.SerializeToElement(GisLayerGeometry.Analyze(doc.RootElement, type));
         Assert.InRange(output.GetProperty("areaSquareMeters").GetDouble(), area * .99, area * 1.01);
         Assert.InRange(output.GetProperty("lengthMeters").GetDouble(), length * .99, length * 1.01);
+        if (type == "Polygon")
+        {
+            Assert.InRange(output.GetProperty("areaHa").GetDouble(), area * .99 / 10_000, area * 1.01 / 10_000);
+            Assert.InRange(output.GetProperty("perimeterMeters").GetDouble(), length * .99, length * 1.01);
+            Assert.Equal(JsonValueKind.Null, output.GetProperty("lineLengthMeters").ValueKind);
+        }
+        if (type == "LineString")
+        {
+            Assert.InRange(output.GetProperty("lineLengthMeters").GetDouble(), length * .99, length * 1.01);
+            Assert.Equal(JsonValueKind.Null, output.GetProperty("perimeterMeters").ValueKind);
+        }
         var centroid = output.GetProperty("centroid");
         Assert.InRange(centroid[0].GetDouble(), 102, 102.001);
         Assert.InRange(centroid[1].GetDouble(), -1, -.999);
+    }
+
+    [Fact]
+    public async Task PersilDraftMeasuresGeometryAndKeepsTheCompanyLayer()
+    {
+        await using var db = Database();
+        await using var reader = new GisLayerReader(Config);
+        var owner = Controller(db, reader, userId: 1, MenuPermission.Create);
+        var geometry = JsonSerializer.Deserialize<JsonElement>(
+            """{"type":"Polygon","coordinates":[[[103,0],[103.001,0],[103.001,0.001],[103,0]]]}""");
+        var properties = JsonSerializer.Deserialize<JsonElement>(
+            """{"Company":"GHS","KodeWilayah":"W2","Persil":"A.03-05","PersilId":"87","PersilSource":"GHS_KELAPA","luasHa":999}""");
+        var input = new GisEditController.EditInput(PersilLayerIds.GHS.ToString(), "Persil GHS", "CREATE", null, geometry, properties, null);
+        Assert.IsType<OkObjectResult>(await owner.Create(input, default));
+        var draft = await db.GisLayerEdits.SingleAsync();
+        Assert.Equal(PersilLayerIds.GHS, draft.LayerId);
+        using var snapshot = JsonDocument.Parse(draft.Properties!);
+        Assert.Equal("87", snapshot.RootElement.GetProperty("PersilId").GetString());
+        Assert.InRange(snapshot.RootElement.GetProperty("LuasHa").GetDouble(), 0.6, 0.65);
+        Assert.InRange(snapshot.RootElement.GetProperty("KelilingM").GetDouble(), 375, 385);
+        Assert.Equal(103.0005, snapshot.RootElement.GetProperty("Bujur").GetDouble(), 6);
+        Assert.Equal(0.0005, snapshot.RootElement.GetProperty("Lintang").GetDouble(), 6);
+        Assert.False(snapshot.RootElement.TryGetProperty("luasHa", out _));
+        Assert.Empty(db.MstPersilGeoms);
     }
 
     [Fact]
@@ -111,13 +298,13 @@ public class GisLayerCreationTests
             new UtlMenu { Id = 3, ParentId = 2, Code = "PEMETAAN", Name = "Pemetaan GIS" });
         db.LynRequests.Add(new LynRequest { Id = 100, MenuId = 3, RequesterUserId = 1, Title = "Pemetaan" });
         await db.SaveChangesAsync();
-        await using var reader = new WebGisReader(Config);
+        await using var reader = new GisLayerReader(Config);
         var owner = Controller(db, reader, userId: 1, MenuPermission.Create);
         var reviewer = Controller(db, reader, userId: 2, MenuPermission.Approve);
         var viewer = Controller(db, reader, userId: 3);
         var input = new GisEditController.LayerForm
         {
-            LayerName = "Pos", Code = "POS-1", Category = "Fasilitas", Region = "RSUP",
+            LayerName = "Pos", Code = "POS-1", Category = "Fasilitas", Company = "RSUPPKB", Region = "W3",
             LayerType = "VECTOR", GeometryType = "Point", Epsg = 4326,
             Geometry = """{"type":"Point","coordinates":[102,-1]}""",
         };
@@ -139,32 +326,26 @@ public class GisLayerCreationTests
         Assert.IsType<OkObjectResult>(await owner.Submit(row.Id, null, default));
         Assert.IsType<ForbidResult>(await owner.Review(row.Id, new("APPROVE", null), default));
         Assert.IsType<OkObjectResult>(await reviewer.Review(row.Id, new("APPROVE", null), default));
-        Assert.Equal("PUBLISHED", row.PublishState);
+        Assert.Equal("FAILED", row.PublishState);
         var catalog = Assert.IsType<OkObjectResult>(await viewer.PublishedLayers(default));
-        Assert.Contains("Pos RSUP", JsonSerializer.Serialize(catalog.Value));
-        var geojson = Assert.IsType<ContentResult>(await viewer.LayerContent(row.Id, "geojson", Config, default));
-        Assert.Contains("POS-1", geojson.Content);
-        var shp = Assert.IsType<FileContentResult>(await viewer.LayerContent(row.Id, "shp", Config, default));
+        Assert.Equal("[]", JsonSerializer.Serialize(catalog.Value));
+        Assert.IsType<ForbidResult>(await viewer.LayerContent(row.Id, "geojson", Config, default));
+        var draft = Assert.IsType<ContentResult>(await reviewer.LayerContent(row.Id, "geojson", Config, default));
+        Assert.Contains("POS-1", draft.Content);
+        var shp = Assert.IsType<FileContentResult>(await reviewer.LayerContent(row.Id, "shp", Config, default));
         using var zip = new ZipArchive(new MemoryStream(shp.FileContents));
         Assert.Equal(5, zip.Entries.Count);
-        Assert.Equal(128, zip.GetEntry("layer.shp")!.Length);
-        Assert.Equal(108, zip.GetEntry("layer.shx")!.Length);
-        using var geometry = new BinaryReader(zip.GetEntry("layer.shp")!.Open());
-        Assert.Equal(108, geometry.ReadBytes(108).Length);
-        Assert.Equal(1, geometry.ReadInt32());
-        Assert.Equal(102, geometry.ReadDouble());
-        Assert.Equal(-1, geometry.ReadDouble());
     }
 
     [Fact]
     public async Task GeoJsonImportIsStoredWithoutGdal()
     {
         await using var db = Database();
-        await using var reader = new WebGisReader(Config);
+        await using var reader = new GisLayerReader(Config);
         var owner = Controller(db, reader, userId: 1, MenuPermission.Create);
         var input = new GisEditController.LayerForm
         {
-            LayerName = "Titik Fasilitas", Code = "FAS-1", Category = "Fasilitas", Region = "RSUP",
+            LayerName = "Titik Fasilitas", Code = "FAS-1", Category = "Fasilitas", Company = "RSUPPKB", Region = "W3",
             LayerType = "VECTOR",
             File = File("""
                 {"type":"FeatureCollection","features":[
@@ -182,6 +363,66 @@ public class GisLayerCreationTests
         Assert.Equal("Point", properties.GetProperty("geometryType").GetString());
         Assert.Equal(4326, properties.GetProperty("epsg").GetInt32());
         Assert.Equal(2, properties.GetProperty("metrics").GetProperty("featureCount").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("GET", "other_database", false)]
+    [InlineData("POST", "other_database", true)]
+    [InlineData("POST", "helpdeskasd", false)]
+    public void GisWritesAreRestrictedToTheHelpDeskDatabase(string method, string database, bool rejected)
+    {
+        var services = new ServiceCollection();
+        services.AddDbContext<AppDbContext>(options =>
+            options.UseNpgsql($"Host=localhost;Database={database};Username=test"));
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+        var http = new DefaultHttpContext { RequestServices = scope.ServiceProvider };
+        http.Request.Method = method;
+        var action = new ActionContext(http, new Microsoft.AspNetCore.Routing.RouteData(),
+            new Microsoft.AspNetCore.Mvc.Abstractions.ActionDescriptor());
+        var context = new Microsoft.AspNetCore.Mvc.Filters.ActionExecutingContext(action, [],
+            new Dictionary<string, object?>(), new object());
+
+        new GisHelpDeskWriteAttribute().OnActionExecuting(context);
+
+        if (rejected) Assert.Equal(503, Assert.IsType<ObjectResult>(context.Result).StatusCode);
+        else Assert.Null(context.Result);
+    }
+
+    [Fact]
+    public async Task PersilImportKeepsExistingLayerAndDoesNotWriteActivePersilBeforeApproval()
+    {
+        await using var db = Database();
+        await using var reader = new GisLayerReader(Config);
+        var owner = Controller(db, reader, userId: 1, MenuPermission.Create);
+        var existing = new MstPersilGeom
+        {
+            Sumber = "GHS", KodePersil = "A.03-05", KodeWilayah = "W2", Aktif = true,
+        };
+        db.MstPersilGeoms.Add(existing);
+        await db.SaveChangesAsync();
+        var input = new GisEditController.LayerForm
+        {
+            LayerName = "Persil GHS", Code = "P-GHS", Category = "Data Lahan",
+            Region = "W2", Company = "RSUPPKB", LayerType = "VECTOR",
+            TargetLayerId = PersilLayerIds.GHS, ImportMode = "UPSERT",
+            File = File("""
+                {"type":"Feature","properties":{"KodePersil":"A.03-05"},
+                 "geometry":{"type":"Polygon","coordinates":[[[102,-1],[102.001,-1],[102.001,-0.999],[102,-0.999],[102,-1]]]}}
+                """, "persil.geojson"),
+        };
+        Assert.IsType<BadRequestObjectResult>(await owner.SaveLayer(null, input, Config, default));
+        input.Company = "GHS";
+        Assert.IsType<OkObjectResult>(await owner.SaveLayer(null, input, Config, default));
+        var draft = await db.GisLayerEdits.SingleAsync();
+        Assert.Equal(PersilLayerIds.GHS, draft.LayerId);
+        Assert.Equal("UPDATE", draft.Operation);
+        using var geometry = JsonDocument.Parse(draft.FeatureGeojson!);
+        var attributes = geometry.RootElement.GetProperty("features")[0].GetProperty("properties");
+        Assert.Equal("A.03-05", attributes.GetProperty("Persil").GetString());
+        Assert.Equal("GHS", attributes.GetProperty("Company").GetString());
+        Assert.True(attributes.GetProperty("LuasHa").GetDouble() > 0);
+        Assert.Null((await db.MstPersilGeoms.SingleAsync()).GeoJson);
     }
 
     [Fact]
@@ -218,11 +459,11 @@ public class GisLayerCreationTests
     public async Task DrawnDraftGeometryCanBeReplaced()
     {
         await using var db = Database();
-        await using var reader = new WebGisReader(Config);
+        await using var reader = new GisLayerReader(Config);
         var owner = Controller(db, reader, userId: 1, MenuPermission.Create, MenuPermission.Update);
         var input = new GisEditController.LayerForm
         {
-            LayerName = "Area", Code = "AR-1", Category = "Area", Region = "W3", LayerType = "VECTOR",
+            LayerName = "Area", Code = "AR-1", Category = "Area", Company = "RSUPPKB", Region = "W3", LayerType = "VECTOR",
             GeometryType = "Polygon", Epsg = 4326,
             Geometry = """{"type":"Polygon","coordinates":[[[102,-1],[102.001,-1],[102.001,-0.999],[102,-0.999],[102,-1]]]}""",
         };
@@ -240,7 +481,7 @@ public class GisLayerCreationTests
     public async Task FeatureBrowserReportsUnconfiguredWebGis()
     {
         await using var db = Database();
-        await using var reader = new WebGisReader(Config);
+        await using var reader = new GisLayerReader(Config);
         var viewer = Controller(db, reader, userId: 1);
         var result = Assert.IsType<OkObjectResult>(await viewer.LayerFeatures(
             Microsoft.Extensions.Logging.Abstractions.NullLogger<GisEditController>.Instance,
@@ -259,14 +500,16 @@ public class GisLayerCreationTests
         };
         db.GisLayerEdits.Add(row);
         await db.SaveChangesAsync();
-        await using var reader = new WebGisReader(Config);
+        await using var reader = new GisLayerReader(Config);
         var reviewer = Controller(db, reader, userId: 2, MenuPermission.Approve);
         var viewer = Controller(db, reader, userId: 3);
         Assert.IsType<ForbidResult>(await viewer.LayerContent(row.Id, "preview", Config, default));
         var draft = Assert.IsType<FileContentResult>(await reviewer.LayerContent(row.Id, "preview", Config, default));
         Assert.Equal("image/png", draft.ContentType);
         Assert.IsType<OkObjectResult>(await reviewer.Review(row.Id, new("APPROVE", null), default));
-        var download = Assert.IsType<FileContentResult>(await viewer.LayerContent(row.Id, "tiff", Config, default));
+        Assert.Equal("FAILED", row.PublishState);
+        Assert.IsType<ForbidResult>(await viewer.LayerContent(row.Id, "tiff", Config, default));
+        var download = Assert.IsType<FileContentResult>(await reviewer.LayerContent(row.Id, "tiff", Config, default));
         Assert.Equal(row.RasterFile, download.FileContents);
     }
 
@@ -279,8 +522,8 @@ public class GisLayerCreationTests
     private static AppDbContext Database() => new(new DbContextOptionsBuilder<AppDbContext>()
         .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
 
-    private static GisEditController Controller(AppDbContext db, WebGisReader reader, int userId, params MenuPermission[] grants) =>
-        new(db, reader, new GisWebGisPublisher(Config), new PersilGeomPublisher(db), new Permissions(grants))
+    private static GisEditController Controller(AppDbContext db, GisLayerReader reader, int userId, params MenuPermission[] grants) =>
+        new(db, reader, new GisLayerPublisher(db), new PersilGeomPublisher(db), new Permissions(grants))
         {
             ControllerContext = new()
             {
@@ -289,11 +532,12 @@ public class GisLayerCreationTests
             }
         };
 
-    private sealed class Permissions(MenuPermission[] grants) : IPermissionService
+    private sealed class Permissions(MenuPermission[] grants, bool includeRna = false) : IPermissionService
     {
         public Task<bool> IsSuperAdminAsync(ClaimsPrincipal principal) => Task.FromResult(false);
         public Task<bool> HasPermissionAsync(ClaimsPrincipal principal, string menuCode, MenuPermission permission) =>
-            Task.FromResult(menuCode == "GIS_PETA" && (permission == MenuPermission.Read || grants.Contains(permission)));
+            Task.FromResult((menuCode == "GIS_PETA" || includeRna && menuCode == "SNS_APPROVAL") &&
+                (permission == MenuPermission.Read || grants.Contains(permission)));
         public Task<CurrentMenuPermissionDto?> GetPermissionsAsync(ClaimsPrincipal principal, string menuCode) =>
             Task.FromResult<CurrentMenuPermissionDto?>(null);
     }

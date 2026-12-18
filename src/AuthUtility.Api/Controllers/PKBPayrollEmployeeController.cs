@@ -41,21 +41,34 @@ public class PKBPayrollEmployeeController(
             //     WHERE TGLKELUAR IS NULL
             //     ORDER BY NAMA, RegNo
 
-            await using var command = connection.CreateCommand();
+            // Kolom wajib selalu ada; kolom atribut opsional dipakai hanya bila tersedia di view,
+            // supaya endpoint tidak gagal kalau vwMstKaryawanPkbJkt belum punya kolom tersebut.
+            var optionalColumns = new[] { "JabatanName", "Bagian", "Departemen" };
+            var available = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            await using (var probe = connection.CreateCommand())
+            {
+                probe.CommandText = @"
+                    SELECT column_name FROM information_schema.columns
+                    WHERE table_name = 'vwMstKaryawanPkbJkt'
+                      AND column_name IN ('JabatanName','Bagian','Departemen')";
+                await using var probeReader = await probe.ExecuteReaderAsync();
+                while (await probeReader.ReadAsync()) available.Add(probeReader.GetString(0));
+            }
 
-            command.CommandText = @"
-                SELECT
-                    RegNo,
-                    NAMA,
-                    NIK,
-                    CompanyID,
-                    DeptID
-                FROM vwMstKaryawanPkbJkt
-                ORDER BY NAMA, RegNo
-            ";
+            var columns = new List<string> { "RegNo", "NAMA", "NIK", "CompanyID", "DeptID" };
+            columns.AddRange(optionalColumns.Where(available.Contains));
+
+            await using var command = connection.CreateCommand();
+            command.CommandText =
+                $"SELECT {string.Join(", ", columns)} FROM vwMstKaryawanPkbJkt ORDER BY NAMA, RegNo";
 
             await using var reader = await command.ExecuteReaderAsync();
             var result = new List<object>();
+
+            string? Optional(string column) =>
+                available.Contains(column) && reader[column] != DBNull.Value
+                    ? reader[column].ToString()!.Trim()
+                    : null;
 
             while (await reader.ReadAsync())
             {
@@ -79,7 +92,11 @@ public class PKBPayrollEmployeeController(
 
                     deptId = reader["DeptID"] == DBNull.Value
                         ? string.Empty
-                        : reader["DeptID"].ToString()!.Trim()
+                        : reader["DeptID"].ToString()!.Trim(),
+
+                    jabatanName = Optional("JabatanName"),
+                    bagian = Optional("Bagian"),
+                    departemen = Optional("Departemen")
                 });
             }
 

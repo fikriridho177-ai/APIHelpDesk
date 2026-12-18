@@ -16,7 +16,9 @@ using Microsoft.IdentityModel.Tokens;
 using Microsoft.Extensions.Options;
 using System.Security.Claims;
 
-var builder = WebApplication.CreateBuilder(args);
+const string gisMigrationFlag = "--migrate-gis-active";
+var migrateGisActive = args.Contains(gisMigrationFlag);
+var builder = WebApplication.CreateBuilder(args.Where(arg => arg != gisMigrationFlag).ToArray());
 
 builder.Services.AddWindowsService(options =>
 {
@@ -182,13 +184,13 @@ builder.Services.AddScoped<QcMasterService>();
 builder.Services.AddScoped<IQcPersilSourceReader, QcPersilSourceReader>();
 builder.Services.AddScoped<QcPersilSyncService>();
 builder.Services.AddHostedService<QcPersilSyncHostedService>();
-// Peta GIS: pembaca read-only database PostGIS WebGIS (ConnectionStrings:WebGis).
-builder.Services.AddSingleton<AuthUtility.Api.WebGis.WebGisReader>();
+// Peta GIS: katalog, geometri dan tile internal dari database HelpDesk.
+builder.Services.AddSingleton<AuthUtility.Api.Gis.GisLayerReader>();
 // Tahap 1: sync satu arah master persil + titik TMAT dari SQL Server (hanya SELECT) ke PostgreSQL.
 builder.Services.AddScoped<AuthUtility.Api.Gis.IPersilMasterSourceReader, AuthUtility.Api.Gis.SqlPersilMasterSourceReader>();
 builder.Services.AddScoped<AuthUtility.Api.Gis.PersilMasterSyncService>();
 builder.Services.AddHostedService<AuthUtility.Api.Gis.PersilMasterSyncHostedService>();
-builder.Services.AddSingleton<AuthUtility.Api.Gis.GisWebGisPublisher>();
+builder.Services.AddScoped<AuthUtility.Api.Gis.GisLayerPublisher>();
 builder.Services.AddScoped<AuthUtility.Api.Gis.PersilGeomPublisher>();
 
 // Database IoT/WAD sensor data (PostgreSQL) - data sensor ECS Monitoring (akses WAD).
@@ -338,6 +340,11 @@ builder.Services.AddCors(options =>
 });
 
 var app = builder.Build();
+if (migrateGisActive)
+{
+    await AuthUtility.Api.Gis.GisActiveLayerMigration.RunAsync(app.Services, app.Lifetime.ApplicationStopping);
+    return;
+}
 
 // app.UseSwagger();
 // app.UseSwaggerUI();
@@ -417,6 +424,8 @@ using (var scope = app.Services.CreateScope())
         await AuthUtility.Api.Presence.PresenceMenuSetup.EnsureAsync(db);
         if (await AuthUtility.Api.Sensus.SensusWebMenuSync.EnsureAsync(db))
             app.Logger.LogInformation("Menu web RNA telah disinkronkan ke UtlMenu untuk Management Menu dan Hak Akses.");
+
+        await AuthUtility.Api.Users.UserAttributeSchema.EnsureAsync(db);
 
         var adminGroup = await db.Groups
             .FirstOrDefaultAsync(x => x.Code == "ADMIN");
