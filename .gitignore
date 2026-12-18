@@ -5,6 +5,9 @@
 *.user
 *.suo
 
+# Node dependencies (jangan pernah dilacak; bisa ribuan file)
+node_modules/
+
 # IDE
 .vscode/
 .idea/
