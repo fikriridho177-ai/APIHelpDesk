@@ -19,12 +19,18 @@ namespace AuthUtility.Api.Controllers;
 public class IotDiagnosticController(
     MyKTTATestDbContext db,
     IOptions<IotMqttOptions> mqttOptions,
+    IOptions<IotWebhookOptions> webhookOptions,
     MqttBridgeService mqttBridge,
     IPermissionService permissions,
     ILogger<IotDiagnosticController> logger
 ) : ControllerBase
 {
-    private static readonly string[] AdminMenuCodes = { "DASHBOARD_IOT", "WAD_ECS_DEVICE_MANAGEMENT" };
+    private static readonly string[] AdminMenuCodes =
+    {
+        "DASHBOARD_IOT",
+        "INTEGRASI_SINKRONISASI",
+        "WAD_ECS_DEVICE_MANAGEMENT"
+    };
 
     private async Task<bool> HasAccess()
     {
@@ -43,6 +49,7 @@ public class IotDiagnosticController(
         if (!await HasAccess()) return Forbid();
 
         var options = mqttOptions.Value;
+        var webhook = webhookOptions.Value;
 
         return Ok(new
         {
@@ -54,8 +61,14 @@ public class IotDiagnosticController(
                 topicPrefix = options.TopicPrefix,
                 enabled = options.Enabled,
             },
+            webhook = new
+            {
+                configured = webhook.Enabled,
+            },
             legacyLoggerMap = options.LegacyLoggerMap,
             legacyLoggerMapCount = options.LegacyLoggerMap.Count,
+            vendorTopics = options.VendorTopics,
+            vendorTopicCount = options.VendorTopics.Count,
             message = options.LegacyLoggerMap.Count == 0
                 ? "WARNING: LegacyLoggerMap kosong. Data device tidak akan diteruskan ke MyKTTATest."
                 : $"OK: {options.LegacyLoggerMap.Count} device mapped ke logger."

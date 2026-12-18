@@ -26,6 +26,9 @@ public class IotDeviceController(
     private static readonly string[] ReadMenuCodes =
     {
         "DASHBOARD_IOT",
+        "KUALITAS_DATA_PERINGATAN",
+        "INTEGRASI_SINKRONISASI",
+        "MASTER_DATA_IOT",
         "WAD_ECS_DASHBOARD",
         "WAD_ECS_STASIUN",
         "WAD_ECS_MONITOR_CH",
