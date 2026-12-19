@@ -8,6 +8,8 @@ namespace AuthUtility.Api.IoT;
 public sealed class IotMqttSinkOptions
 {
     public bool Enabled { get; set; } = true;
+    public string Username { get; set; } = "";
+    public string Password { get; set; } = "";
     public List<string> Topics { get; set; } = new() { "PKB/#" };
 }
 
@@ -63,11 +65,28 @@ public sealed class MqttTopicSinkService(
                         f => f.WithTopic(topic).WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce));
                 }
 
-                await _client.SubscribeAsync(subscribeBuilder.Build(), stoppingToken);
+                var subscribeResult = await _client.SubscribeAsync(subscribeBuilder.Build(), stoppingToken);
+                var rejected = subscribeResult.Items
+                    .Where(item => item.ResultCode is not (MqttClientSubscribeResultCode.GrantedQoS0
+                        or MqttClientSubscribeResultCode.GrantedQoS1
+                        or MqttClientSubscribeResultCode.GrantedQoS2))
+                    .Select(item => $"{item.TopicFilter.Topic} ({item.ResultCode})")
+                    .ToArray();
+
+                if (rejected.Length > 0)
+                {
+                    logger.LogWarning(
+                        "MQTT topic sink ditolak broker untuk filter: {Rejected}.",
+                        string.Join(", ", rejected));
+                    await _client.DisconnectAsync();
+                    await DelayAsync(TimeSpan.FromSeconds(5), stoppingToken);
+                    continue;
+                }
+
                 logger.LogInformation(
-                    "MQTT topic sink terhubung ke {Broker} dan berlangganan {Count} filter topik tanpa menyimpan payload.",
+                    "MQTT topic sink terhubung ke {Broker} dan berlangganan {Topics} tanpa menyimpan payload.",
                     _mqtt.BrokerUrl,
-                    topics.Length);
+                    string.Join(", ", topics));
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -106,8 +125,8 @@ public sealed class MqttTopicSinkService(
             .WithKeepAlivePeriod(TimeSpan.FromSeconds(30))
             .WithTimeout(TimeSpan.FromSeconds(15));
 
-        if (!string.IsNullOrWhiteSpace(_mqtt.Username))
-            builder = builder.WithCredentials(_mqtt.Username, _mqtt.Password);
+        if (!string.IsNullOrWhiteSpace(_sink.Username))
+            builder = builder.WithCredentials(_sink.Username, _sink.Password);
 
         if (secure)
             builder = builder.WithTlsOptions(tls => tls.UseTls());

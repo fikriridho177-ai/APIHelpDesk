@@ -151,6 +151,8 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<MqttBridgeService>
 builder.Services.Configure<IotMqttSinkOptions>(options =>
 {
     var section = builder.Configuration.GetSection("IoT:Mqtt:Sink");
+    options.Username = builder.Configuration["MQTT_SINK_USERNAME"] ?? section["Username"] ?? "";
+    options.Password = builder.Configuration["MQTT_SINK_PASSWORD"] ?? section["Password"] ?? "";
     var enabled = builder.Configuration["IOT_MQTT_SINK_ENABLED"] ?? section["Enabled"];
     if (!string.IsNullOrWhiteSpace(enabled))
     {
