@@ -14,6 +14,8 @@ CREATE INDEX IF NOT EXISTS "IX_TrnGisLayerEdit_BatchId"
 ALTER TABLE "TrnLynRequestLog"
     ADD COLUMN IF NOT EXISTS "GisEditId" bigint,
     ADD COLUMN IF NOT EXISTS "GisCompany" text;
+ALTER TABLE "TrnLynRequestLog"
+    ALTER COLUMN "Action" TYPE varchar(50);
 CREATE INDEX IF NOT EXISTS "IX_TrnLynRequestLog_GisEditId"
     ON "TrnLynRequestLog" ("GisEditId") WHERE "GisEditId" IS NOT NULL;
 

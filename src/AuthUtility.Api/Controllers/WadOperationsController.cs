@@ -26,6 +26,7 @@ public class WadOperationsController(
     private const string PengamatanMenu = "WAD_ECS_PENGAMATAN_AIR";
     private const string SubsidenMenu = "WAD_ECS_SUBSIDEN_GAMBUT";
     private const string MasterMenu = "WAD_ECS_MASTER_BANGUNAN";
+    private const string XlsxMime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
     /* =========================================================
        PENGAMATAN AIR
@@ -267,7 +268,50 @@ public class WadOperationsController(
         CancellationToken ct)
     {
         if (!await HasPermission(PengamatanMenu, MenuPermission.Read)) return Forbid();
+        return Ok(await BangunLembarOverflow(wilayah, tanggal, kodeAset, ct));
+    }
 
+    /* =========================================================
+       UNDUHAN BLANGKO OVERFLOW XLSX
+       Minggu yang sama dengan lembar di halaman, diisi ke template resmi Blangko
+       Overflow.xlsx. Hanya nilai sel yang ditulis, jadi logo, gaya, merge, kolom
+       dokumentasi, dan blok tanda tangan tetap seperti blangko kertas.
+    ========================================================= */
+
+    [HttpGet("pengamatan-air/lembar.xlsx")]
+    public async Task<IActionResult> UnduhBlangkoOverflow(
+        [FromQuery] string? wilayah,
+        [FromQuery] string? tanggal,
+        CancellationToken ct)
+    {
+        if (!await HasPermission(PengamatanMenu, MenuPermission.Export)) return Forbid();
+
+        var lembar = await BangunLembarOverflow(wilayah, tanggal, null, ct);
+        var peringatan = new List<string>();
+        byte[] bytes;
+        try
+        {
+            bytes = WadOverflowBlangkoService.Bangun(lembar, peringatan);
+        }
+        catch (WadBlangkoException error)
+        {
+            logger.LogWarning(error, "Blangko overflow gagal diisi untuk {Wilayah} {Tanggal}", wilayah, tanggal);
+            return BadRequest(new { message = error.Message });
+        }
+
+        foreach (var item in peringatan) logger.LogWarning("Blangko overflow tidak lengkap: {Peringatan}", item);
+
+        var wilayahFile = string.IsNullOrWhiteSpace(wilayah) ? "Semua-Wilayah" : wilayah.Trim();
+        var namaFile = $"Blangko-Overflow-{NamaFile(wilayahFile)}-{lembar.Minggu}-{lembar.Tahun}.xlsx";
+        return File(bytes, XlsxMime, namaFile);
+    }
+
+    private async Task<WadOverflowLembarDto> BangunLembarOverflow(
+        string? wilayah,
+        string? tanggal,
+        string? kodeAset,
+        CancellationToken ct)
+    {
         var anchor = ParseDate(tanggal) ?? DateOnly.FromDateTime(DateTime.UtcNow.AddHours(7));
         var offset = ((int)anchor.DayOfWeek + 6) % 7;
         var senin = anchor.AddDays(-offset);
@@ -352,7 +396,7 @@ public class WadOperationsController(
                 $"{luarDaftar} bangunan air punya catatan minggu ini tapi tidak tampil karena nonaktif atau berada di wilayah lain.");
         }
 
-        return Ok(new WadOverflowLembarDto(
+        return new WadOverflowLembarDto(
             string.IsNullOrWhiteSpace(wilayah) ? null : wilayah.Trim(),
             minggu,
             anchor.Month,
@@ -361,14 +405,15 @@ public class WadOperationsController(
             senin.AddDays(6).ToString("yyyy-MM-dd"),
             rows.Count(x => x.Id != 0),
             rows,
-            warnings));
+            warnings);
     }
 
     /* =========================================================
        TULIS LOG OVERFLOW
        Satu baris per (bangunan, tanggal) mengikuti kunci unik uq_TrnWadOverflowLog_week.
-       status_operasi kosong berarti hari itu dicatat tanpa perubahan buka/tutup; kolom
-       tetap NOT NULL di basis data, jadi string kosong yang disimpan, bukan nilai baru.
+       status_operasi cuma boleh "Buka" atau "Tutup" (check constraint ck_TrnWadOverflowLog_status)
+       dan tidak boleh null, jadi kondisi kosong berarti "jangan ubah kondisi yang sudah ada";
+       untuk catatan baru kondisi wajib dipilih.
     ========================================================= */
 
     [HttpPost("pengamatan-air/log")]
@@ -384,8 +429,8 @@ public class WadOperationsController(
         if (tanggal == null)
             return BadRequest(new { message = "Tanggal belum terbaca. Pakai format yyyy-MM-dd." });
 
-        var status = NormalizeStatus(input.StatusOperasi) ?? "";
-        if (input.StatusOperasi is { Length: > 0 } && status.Length == 0)
+        var status = NormalizeStatus(input.StatusOperasi);
+        if (status == null && !string.IsNullOrWhiteSpace(input.StatusOperasi))
             return BadRequest(new { message = "Kondisi hanya boleh Buka atau Tutup." });
 
         var building = await db.WadBuildings.FirstOrDefaultAsync(
@@ -398,17 +443,24 @@ public class WadOperationsController(
 
         if (existing == null)
         {
+            if (status == null)
+                return BadRequest(new { message = "Kondisi Buka atau Tutup belum dipilih. Catatan baru harus punya kondisi." });
+
             existing = new WadOverflowLog
             {
                 KodeAset = building.KodeAset,
                 TanggalLog = tanggal.Value,
+                StatusOperasi = status,
                 RequestId = input.RequestId ?? Guid.NewGuid(),
             };
             db.WadOverflowLogs.Add(existing);
         }
+        else if (status != null)
+        {
+            existing.StatusOperasi = status;
+        }
 
         existing.Minggu = MingguOf(tanggal.Value);
-        existing.StatusOperasi = status;
         existing.DetailBukaan = TrimTo(input.DetailBukaan, 250);
         existing.KondisiFisik = TrimTo(input.KondisiFisik, 250);
         existing.MukaAirCm = input.MukaAirCm;
@@ -565,6 +617,14 @@ public class WadOperationsController(
     // Minggu blangko = "M" + nomor minggu ISO dua digit (M44 = 26 Okt-1 Nov 2026).
     private static string MingguOf(DateOnly day) =>
         $"M{ISOWeek.GetWeekOfYear(day.ToDateTime(TimeOnly.MinValue)):00}";
+
+    // Nama wilayah mengandung spasi; disanitasi supaya nama file unduhan tetap rapi.
+    private static string NamaFile(string nilai)
+    {
+        var huruf = new string(nilai.Select(karakter => char.IsLetterOrDigit(karakter) ? karakter : '-').ToArray());
+        while (huruf.Contains("--", StringComparison.Ordinal)) huruf = huruf.Replace("--", "-");
+        return huruf.Trim('-');
+    }
 
     private static string? TrimTo(string? value, int max)
     {

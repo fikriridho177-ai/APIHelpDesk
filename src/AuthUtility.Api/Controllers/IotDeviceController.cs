@@ -237,7 +237,8 @@ public class IotDeviceController(
             fromValue,
             toValue,
             out var rawFrom,
-            out var rawTo);
+            out var rawTo,
+            allowUpperBoundOnly: true);
         if (rawRangeError is not null)
             return rawRangeError;
 
@@ -252,7 +253,8 @@ public class IotDeviceController(
         string? fromValue,
         string? toValue,
         out DateTime? parsedFrom,
-        out DateTime? parsedTo)
+        out DateTime? parsedTo,
+        bool allowUpperBoundOnly = false)
     {
         parsedFrom = null;
         parsedTo = null;
@@ -260,16 +262,24 @@ public class IotDeviceController(
         var hasFrom = fromValue is not null;
         var hasTo = toValue is not null;
 
-        if (hasFrom != hasTo)
-            return BadRequest(new { message = "from dan to harus diisi bersama." });
-
-        if (!hasFrom)
+        if (!hasFrom && !hasTo)
             return null;
 
-        if (!IotHistoryPeriodDefinition.TryParseRangeDateTime(
+        if (hasFrom != hasTo && !(allowUpperBoundOnly && !hasFrom && hasTo))
+            return BadRequest(new { message = "from dan to harus diisi bersama." });
+
+        var requestedFrom = default(DateTime);
+        if (hasFrom && !IotHistoryPeriodDefinition.TryParseRangeDateTime(
                 fromValue,
-                out var requestedFrom) ||
-            !IotHistoryPeriodDefinition.TryParseRangeDateTime(
+                out requestedFrom))
+        {
+            return BadRequest(new
+            {
+                message = "from dan to harus berformat yyyy-MM-ddTHH:mm."
+            });
+        }
+
+        if (!IotHistoryPeriodDefinition.TryParseRangeDateTime(
                 toValue,
                 out var requestedTo))
         {
@@ -279,15 +289,103 @@ public class IotDeviceController(
             });
         }
 
-        if (requestedFrom >= requestedTo)
+        if (hasFrom && requestedFrom >= requestedTo)
         {
             return BadRequest(new { message = "from harus lebih kecil dari to." });
         }
 
-        parsedFrom = requestedFrom;
+        parsedFrom = hasFrom ? requestedFrom : null;
         parsedTo = requestedTo;
 
         return null;
+    }
+
+    // =====================================================
+    // GET /api/iot/devices/3/history/report?period=day|week|month|year&anchorDate=yyyy-MM-dd&session=all|pagi|sore
+    // Tabel + grafik laporan: bucket kalender WIB, sesi Pagi 00.00-11.59 dan Sore 12.00-23.59.
+    // =====================================================
+    [HttpGet("{loggerId:int}/history/report")]
+    public async Task<IActionResult> GetHistoryReport(
+        int loggerId,
+        [FromQuery] string? period = null,
+        [FromQuery] string? anchorDate = null,
+        [FromQuery] string? session = null)
+    {
+        if (!IotHistoryReportPeriod.TryCreate(period ?? "day", out var reportPeriod))
+        {
+            return BadRequest(new
+            {
+                message = "period harus day, week, month, atau year."
+            });
+        }
+
+        var anchor = DateOnly.FromDateTime(DateTime.UtcNow.AddHours(7));
+        if (anchorDate is not null)
+        {
+            if (!IotHistoryPeriodDefinition.TryParseAnchorDate(anchorDate, out anchor))
+            {
+                return BadRequest(new
+                {
+                    message = "anchorDate harus berformat yyyy-MM-dd."
+                });
+            }
+
+            if (anchor.Year is < 1900 or > 9998)
+            {
+                return BadRequest(new
+                {
+                    message = "anchorDate di luar rentang yang didukung."
+                });
+            }
+        }
+
+        if (!IotHistoryReport.TryParseSession(session, out var sessionCode))
+        {
+            return BadRequest(new
+            {
+                message = "session harus all, pagi, atau sore."
+            });
+        }
+
+        if (!await HasAccess()) return Forbid();
+
+        if (loggerId <= 0)
+            return BadRequest(new { message = "loggerId tidak valid." });
+
+        var window = reportPeriod.Resolve(anchor);
+
+        try
+        {
+            var connection = db.Database.GetDbConnection();
+            if (connection.State != ConnectionState.Open)
+                await connection.OpenAsync(HttpContext.RequestAborted);
+
+            await using var command = connection.CreateCommand();
+            command.CommandText = IotHistoryReport.Sql();
+            command.CommandTimeout = 120;
+            AddParam(command, "@loggerId", loggerId, DbType.Int32);
+            AddParam(command, "@from", IotHistoryPivot.ToWibInstant(window.FromWib), DbType.DateTime);
+            AddParam(command, "@to", IotHistoryPivot.ToWibInstant(window.ToWib), DbType.DateTime);
+            AddParam(command, "@unit", window.BucketUnit, DbType.String);
+            AddParam(command, "@session", sessionCode, DbType.String);
+
+            await using var reader = await command.ExecuteReaderAsync(HttpContext.RequestAborted);
+            return Ok(await IotHistoryReport.Read(
+                reader,
+                loggerId,
+                window,
+                sessionCode,
+                HttpContext.RequestAborted));
+        }
+        catch (DbException error)
+        {
+            logger.LogError(
+                error,
+                "Gagal membaca laporan history IoT LoggerID {LoggerId} periode {Period}",
+                loggerId,
+                reportPeriod.Code);
+            return StatusCode(503, new { message = "Laporan riwayat sensor gagal dimuat." });
+        }
     }
 
     [HttpGet("{loggerId:int}/history/pivot")]
