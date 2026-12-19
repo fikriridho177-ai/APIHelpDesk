@@ -148,6 +148,40 @@ builder.Services.AddSingleton<MqttBridgeService>();
 builder.Services.AddSingleton<IIotMqttPublisher>(sp => sp.GetRequiredService<MqttBridgeService>());
 builder.Services.AddHostedService(sp => sp.GetRequiredService<MqttBridgeService>());
 
+builder.Services.Configure<IotMqttSinkOptions>(options =>
+{
+    var section = builder.Configuration.GetSection("IoT:Mqtt:Sink");
+    var enabled = builder.Configuration["IOT_MQTT_SINK_ENABLED"] ?? section["Enabled"];
+    if (!string.IsNullOrWhiteSpace(enabled))
+    {
+        var normalized = enabled.Trim();
+        options.Enabled = !string.Equals(normalized, "false", StringComparison.OrdinalIgnoreCase)
+            && normalized != "0";
+    }
+
+    var topics = new List<string>();
+    foreach (var child in section.GetSection("Topics").GetChildren())
+    {
+        if (!string.IsNullOrWhiteSpace(child.Value))
+            topics.Add(child.Value.Trim());
+    }
+
+    var envTopics = builder.Configuration["IOT_MQTT_SINK_TOPICS"];
+    if (!string.IsNullOrWhiteSpace(envTopics))
+    {
+        foreach (var topic in envTopics.Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var trimmed = topic.Trim();
+            if (trimmed.Length > 0)
+                topics.Add(trimmed);
+        }
+    }
+
+    if (topics.Count > 0)
+        options.Topics = topics;
+});
+builder.Services.AddHostedService<MqttTopicSinkService>();
+
 // Webhook EMQX: alternatif jalur penyimpanan ketika bridge MQTT tidak aktif.
 // Secret wajib diisi; endpoint menolak semua request bila kosong.
 builder.Services.Configure<IotWebhookOptions>(options =>
