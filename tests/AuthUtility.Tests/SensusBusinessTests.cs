@@ -129,6 +129,26 @@ public class SensusBusinessTests
         Assert.NotNull(SensusBusinessContext.Validate(new(){JenisForm="FORM2"},new SnsJenis(),"FORM2"));
     }
     [Fact]
+    public void MyPadJenisLahanCodesAreNotSensusLandStatuses()
+    {
+        foreach (var code in new[] { "M", "P1", "P2", "INTER" })
+        {
+            var metadata = SensusBusinessContext.FromPersil(new Dictionary<string, object?> { ["JenisLahan"] = code });
+            Assert.Null(metadata.StatusLahan);
+            Assert.Null(SensusBusinessContext.NormalizeKnownLand(code));
+            Assert.NotNull(SensusBusinessContext.Validate(new() { StatusLahan = code }, new SnsJenis { Form2Enabled = true }, "FORM1"));
+        }
+        Assert.Equal("ORGANIK", SensusBusinessContext.NormalizeKnownLand("Organik"));
+        Assert.Equal("NON_ORGANIK", SensusBusinessContext.NormalizeKnownLand("N"));
+        Assert.Equal("RAA", SensusBusinessContext.NormalizeKnownLand("R"));
+        Assert.Null(SensusBusinessContext.Validate(new() { StatusLahan = "R" }, new SnsJenis { Form2Enabled = true }, "FORM1"));
+        var master = SensusBusinessContext.FromPersil(new Dictionary<string, object?> { ["StatusLahan"] = "M" });
+        var header = Header();
+        SensusBusinessContext.Apply(header, new() { JenisForm = "FORM1" }, master);
+        Assert.Null(header.StatusLahan);
+        Assert.Null(header.StatusLahanSumber);
+    }
+    [Fact]
     public void RaaStatusNormalizesAndLegacyRaRemainsFilterable()
     {
         Assert.Equal("RAA",SensusBusinessContext.NormalizeLand("R"));

@@ -25,6 +25,7 @@ public class GisLayerCreationTests
     public async Task WorkflowNotificationsFilterCompanyAndKeepReadStatePerUser()
     {
         await using var db = Database();
+        db.Groups.Add(new UtlGroup { Id = 7, Code = "MANAGER__GIS", Name = "Manager GIS" });
         db.Users.AddRange(new UtlUser { Id = 1, CompanyId = 20 }, new UtlUser { Id = 2, CompanyId = 30 },
             new UtlUser { Id = 3, CompanyId = 10, GroupId = 7 });
         db.GroupCompanies.Add(new UtlGroupCompany { GroupId = 7, CompanyId = 20 });
@@ -42,25 +43,91 @@ public class GisLayerCreationTests
         await using var payroll = new PKBPayrollDbContext(new DbContextOptionsBuilder<PKBPayrollDbContext>().Options);
         using var cache = new MemoryCache(new MemoryCacheOptions());
         cache.Set("workflow-notification-payroll-company", new Dictionary<int, string> { [10] = "RSUPPKB", [20] = "GHS", [30] = "RSTM" });
-        var controller = new WorkflowNotificationsController(db, payroll, new Permissions([MenuPermission.Read, MenuPermission.Approve], includeRna: true),
-            cache, Config, Microsoft.Extensions.Logging.Abstractions.NullLogger<WorkflowNotificationsController>.Instance)
-        {
-            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext
-            {
-                User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "3")], "test"))
-            } }
-        };
+        var controller = NotificationController(db, payroll, cache, 3,
+            new Permissions([MenuPermission.Read, MenuPermission.Approve], includeRna: true));
 
         var first = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(await controller.List(default)).Value);
-        Assert.Equal(2, first.GetProperty("unread").GetInt32());
-        Assert.Equal(new long[] { 51, 61 }, first.GetProperty("items").EnumerateArray()
-            .Select(x => x.GetProperty("EventId").GetInt64()).Order().ToArray());
+        Assert.True(first.GetProperty("enabled").GetBoolean());
+        Assert.Equal(1, first.GetProperty("unread").GetInt32());
+        Assert.Equal(new long[] { 51 }, first.GetProperty("items").EnumerateArray()
+            .Select(x => x.GetProperty("EventId").GetInt64()).ToArray());
         Assert.IsType<NotFoundResult>(await controller.MarkRead("GIS", 52, default));
+        Assert.IsType<NotFoundResult>(await controller.MarkRead("RNA", 61, default));
         Assert.IsType<NoContentResult>(await controller.MarkRead("GIS", 51, default));
         Assert.IsType<NoContentResult>(await controller.MarkRead("GIS", 51, default));
         Assert.Equal(3, (await db.WorkflowNoticeReads.SingleAsync()).UserId);
         var next = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(await controller.List(default)).Value);
-        Assert.Equal(1, next.GetProperty("unread").GetInt32());
+        Assert.Equal(0, next.GetProperty("unread").GetInt32());
+    }
+
+    [Fact]
+    public async Task WorkflowNotificationsScopeByDivisionAndConcernedParties()
+    {
+        await using var db = Database();
+        db.Groups.AddRange(
+            new UtlGroup { Id = 8, Code = "RNA_AKSES_PENUH", Name = "RNA - Akses Penuh" },
+            new UtlGroup { Id = 9, Code = "WAD_AKSES_PENUH", Name = "WAD - Akses Penuh" },
+            new UtlGroup { Id = 10, Code = "SuperAdmin", Name = "Super Admin", IsSuperAdmin = true });
+        db.Users.AddRange(
+            new UtlUser { Id = 1, CompanyId = 20, GroupId = 8 },
+            new UtlUser { Id = 2, CompanyId = 30, GroupId = 8 },
+            new UtlUser { Id = 4, CompanyId = 10, GroupId = 8 },
+            new UtlUser { Id = 5, CompanyId = 10, GroupId = 9 },
+            new UtlUser { Id = 6, CompanyId = 10, GroupId = 10 });
+        db.GroupCompanies.Add(new UtlGroupCompany { GroupId = 8, CompanyId = 20 });
+        var now = DateTime.UtcNow;
+        db.GisLayerEdits.Add(new GisLayerEdit { Id = 11, CreatedByUserId = 1 });
+        db.LynRequestLogs.Add(new LynRequestLog { Id = 51, GisEditId = 11, UserId = 1, GisCompany = "GHS", Action = "GIS_SUBMITTED", CreatedAt = now });
+        db.SnsHeaders.AddRange(
+            new SnsHeader { Id = 21, PersilSumber = "GHS_KELAPA", PetugasUserId = 1 },
+            new SnsHeader { Id = 22, PersilSumber = "RSTM_KELAPA", PetugasUserId = 2 });
+        db.SnsLogs.AddRange(
+            new SnsLog { Id = 61, HeaderId = 21, Action = "SUBMIT" },
+            new SnsLog { Id = 62, HeaderId = 22, Action = "SUBMIT" },
+            new SnsLog { Id = 63, HeaderId = 21, Action = "APPROVE", ToStatus = SnsStatus.Approved });
+        await db.SaveChangesAsync();
+        await using var payroll = new PKBPayrollDbContext(new DbContextOptionsBuilder<PKBPayrollDbContext>().Options);
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        cache.Set("workflow-notification-payroll-company", new Dictionary<int, string> { [10] = "RSUPPKB", [20] = "GHS", [30] = "RSTM" });
+
+        var reviewer = NotificationController(db, payroll, cache, 4,
+            new Permissions([MenuPermission.Read, MenuPermission.Approve], includeRna: true));
+        var reviewFeed = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(await reviewer.List(default)).Value);
+        Assert.True(reviewFeed.GetProperty("enabled").GetBoolean());
+        Assert.Equal(1, reviewFeed.GetProperty("unread").GetInt32());
+        var reviewItem = Assert.Single(reviewFeed.GetProperty("items").EnumerateArray());
+        Assert.Equal(61, reviewItem.GetProperty("EventId").GetInt64());
+        Assert.Equal("RNA", reviewItem.GetProperty("Stream").GetString());
+        Assert.True(reviewItem.GetProperty("Review").GetBoolean());
+        Assert.IsType<NotFoundResult>(await reviewer.MarkRead("GIS", 51, default));
+        Assert.IsType<NotFoundResult>(await reviewer.MarkRead("RNA", 62, default));
+
+        var owner = NotificationController(db, payroll, cache, 1,
+            new Permissions([MenuPermission.Read, MenuPermission.Create], includeMobile: true));
+        var ownerFeed = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(await owner.List(default)).Value);
+        Assert.True(ownerFeed.GetProperty("enabled").GetBoolean());
+        Assert.Equal(1, ownerFeed.GetProperty("unread").GetInt32());
+        var ownerItem = Assert.Single(ownerFeed.GetProperty("items").EnumerateArray());
+        Assert.Equal(63, ownerItem.GetProperty("EventId").GetInt64());
+        Assert.Equal("RNA", ownerItem.GetProperty("Stream").GetString());
+        Assert.False(ownerItem.GetProperty("Review").GetBoolean());
+
+        var wad = NotificationController(db, payroll, cache, 5,
+            new Permissions([MenuPermission.Read, MenuPermission.Approve], includeRna: true));
+        var wadFeed = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(await wad.List(default)).Value);
+        Assert.False(wadFeed.GetProperty("enabled").GetBoolean());
+        Assert.Equal(0, wadFeed.GetProperty("unread").GetInt32());
+        Assert.Empty(wadFeed.GetProperty("items").EnumerateArray());
+        Assert.IsType<NotFoundResult>(await wad.MarkRead("RNA", 61, default));
+
+        var superAdmin = NotificationController(db, payroll, cache, 6,
+            new Permissions([MenuPermission.Read, MenuPermission.Approve], includeRna: true, superAdmin: true));
+        var adminFeed = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(await superAdmin.List(default)).Value);
+        Assert.True(adminFeed.GetProperty("enabled").GetBoolean());
+        Assert.Equal(3, adminFeed.GetProperty("unread").GetInt32());
+        Assert.Equal(new long[] { 51, 61, 62 }, adminFeed.GetProperty("items").EnumerateArray()
+            .Select(x => x.GetProperty("EventId").GetInt64()).Order().ToArray());
+        Assert.IsType<NoContentResult>(await superAdmin.MarkRead("RNA", 62, default));
     }
 
     [Fact]
@@ -532,12 +599,24 @@ public class GisLayerCreationTests
             }
         };
 
-    private sealed class Permissions(MenuPermission[] grants, bool includeRna = false) : IPermissionService
+    private static WorkflowNotificationsController NotificationController(
+        AppDbContext db, PKBPayrollDbContext payroll, IMemoryCache cache, int userId, IPermissionService permissions) =>
+        new(db, payroll, permissions, cache, Config,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<WorkflowNotificationsController>.Instance)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext
+            {
+                User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, userId.ToString())], "test"))
+            } }
+        };
+
+    private sealed class Permissions(
+        MenuPermission[] grants, bool includeRna = false, bool includeMobile = false, bool superAdmin = false) : IPermissionService
     {
-        public Task<bool> IsSuperAdminAsync(ClaimsPrincipal principal) => Task.FromResult(false);
+        public Task<bool> IsSuperAdminAsync(ClaimsPrincipal principal) => Task.FromResult(superAdmin);
         public Task<bool> HasPermissionAsync(ClaimsPrincipal principal, string menuCode, MenuPermission permission) =>
-            Task.FromResult((menuCode == "GIS_PETA" || includeRna && menuCode == "SNS_APPROVAL") &&
-                (permission == MenuPermission.Read || grants.Contains(permission)));
+            Task.FromResult(superAdmin || ((menuCode == "GIS_PETA" || includeRna && menuCode == "SNS_APPROVAL" ||
+                includeMobile && menuCode == "SNS_MOBILE") && (permission == MenuPermission.Read || grants.Contains(permission))));
         public Task<CurrentMenuPermissionDto?> GetPermissionsAsync(ClaimsPrincipal principal, string menuCode) =>
             Task.FromResult<CurrentMenuPermissionDto?>(null);
     }

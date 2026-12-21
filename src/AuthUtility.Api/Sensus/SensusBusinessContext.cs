@@ -27,6 +27,12 @@ public static class SensusBusinessContext
         return key;
     }
 
+    public static string? NormalizeKnownLand(string? value)
+    {
+        var normalized = NormalizeLand(value);
+        return normalized is "ORGANIK" or "NON_ORGANIK" or "RAA" ? normalized : null;
+    }
+
     public static SensusPersilContext FromPersil(IReadOnlyDictionary<string,object?> source)
     {
         var row=new Dictionary<string,object?>(source,StringComparer.OrdinalIgnoreCase);
@@ -45,11 +51,12 @@ public static class SensusBusinessContext
         var areaColumns = new[] { "LuasHa", "Luas", "LuasNetto", "LuasTanam", "LuasLahanKelapa", "HA", "LuasLahan" };
         var areas = areaColumns.Select(key => ParseNumber(row.GetValueOrDefault(key))).ToArray();
         var luasHa = areas.FirstOrDefault(area => area > 0) ?? areas.FirstOrDefault(area => area.HasValue);
-        var status=NormalizeLand(Text("StatusLahan","JenisLahan","StatusOrganik","OrganicStatus","KodeStatusLahan"));
+        // JenisLahan MyPAD bukan status organik (isinya kode Monocrop/Intercrop seperti M/P1/P2).
+        var status=NormalizeKnownLand(Text("StatusLahan","StatusOrganik","OrganicStatus","KodeStatusLahan"));
         if(status==null && Raw("IsOrganic","IsOrganik","Organik") is { } organic)
         {
             var s=Convert.ToString(organic,CultureInfo.InvariantCulture)?.ToLowerInvariant();
-            status=s is "true" or "1" or "ya"?"ORGANIK":s is "false" or "0" or "tidak"?"NON_ORGANIK":NormalizeLand(s);
+            status=s is "true" or "1" or "ya"?"ORGANIK":s is "false" or "0" or "tidak"?"NON_ORGANIK":NormalizeKnownLand(s);
         }
         var phase=Text("FaseTanaman","StatusTanaman","TM_TBM","StatusTM","Tanaman")?.ToUpperInvariant();
         if(phase is not ("TM" or "TBM"))phase=null;
@@ -79,6 +86,7 @@ public static class SensusBusinessContext
         if(input.LuasHa<0 || input.JumlahPokokPersil<0 || input.JumlahJalur<0 || input.PohonMatiPetir<0 || input.PohonMatiHpt<0 || input.PohonMatiLain<0)return "Luas dan jumlah pengamatan tidak boleh negatif.";
         if(input.LuasHa>99999999999999.9999m || input.LuasHa.HasValue&&decimal.Round(input.LuasHa.Value,4)!=input.LuasHa)return "Luas maksimal 14 digit dan 4 angka desimal.";
         if(input.StatusLahan?.Length>50 || input.FaseTanaman?.Length>10 || input.BulanTanam?.Length>40 || input.Pengendalian?.Length>2000 || input.MusuhAlami?.Length>500 || input.Cuaca?.Length>50)return "Konteks sensus terlalu panjang.";
+        if(!string.IsNullOrWhiteSpace(input.StatusLahan) && NormalizeKnownLand(input.StatusLahan)==null)return "Status lahan harus Organik, Non Organik, atau RAA.";
         if(!string.IsNullOrWhiteSpace(input.FaseTanaman) && input.FaseTanaman.Trim().ToUpperInvariant() is not ("TM" or "TBM"))return "Fase tanaman harus TM atau TBM.";
         return null;
     }
@@ -86,8 +94,8 @@ public static class SensusBusinessContext
     public static void Apply(SnsHeader header,SnsBusinessInput? input,SensusPersilContext? master)
     {
         header.JenisForm=Form(input,header);
-        var enteredLand = NormalizeLand(input?.StatusLahan);
-        var masterLand = NormalizeLand(master?.StatusLahan);
+        var enteredLand = NormalizeKnownLand(input?.StatusLahan);
+        var masterLand = NormalizeKnownLand(master?.StatusLahan);
         if (enteredLand != null)
         {
             header.StatusLahan = enteredLand;
@@ -124,10 +132,38 @@ public static class SensusBusinessContext
 public partial class PersilReader
 {
     private static Persil ForSensus(Persil p)=>p with{Sensus=SensusBusinessContext.FromPersil(p.Detail??new()),Detail=null};
-    public async Task<List<Persil>> ListSensusAsync(Source source,string? wilayah=null)=>
-        (await ListAsync(source,wilayah,withDetail:true)).Select(ForSensus).ToList();
+    internal static bool UsesRnaKelapaMaster(Source source) =>
+        CompanySources.ContainsKey(source.Key) && source.Komoditas == "KELAPA";
+
+    private Task<List<Persil>> QueryRnaKelapaMasterAsync(Source source, string? wilayah = null, string? id = null) =>
+        QueryCompanyPersilsAsync(source, row =>
+        {
+            var record = MapCompanyPersil(source, row, withDetail: true);
+            var code = Text(row.GetValueOrDefault("KodePersil"));
+            return ForSensus(record with { Kode = code, PersilKode = code });
+        }, region: wilayah, id: id, limit: id == null ? null : 1, rnaKelapaMaster: true, activeOnly: true);
+
+    public async Task<List<Persil>> ListSensusAsync(Source source, string? wilayah = null)
+    {
+        if (UsesRnaKelapaMaster(source)) return await QueryRnaKelapaMasterAsync(source, wilayah);
+        if (CompanySources.ContainsKey(source.Key))
+            return await QueryCompanyPersilsAsync(source, row => ForSensus(MapCompanyPersil(source, row, withDetail: true)),
+                region: wilayah, activeOnly: true);
+        return (await ListAsync(source, wilayah, withDetail: true)).Select(ForSensus).ToList();
+    }
+
     public async Task<Persil?> FindSensusAsync(Source source, string id)
     {
+        if (UsesRnaKelapaMaster(source))
+        {
+            return (await QueryRnaKelapaMasterAsync(source, id: id)).FirstOrDefault();
+        }
+        if (CompanySources.ContainsKey(source.Key))
+        {
+            return (await QueryCompanyPersilsAsync(source,
+                row => ForSensus(MapCompanyPersil(source, row, withDetail: true)), id: id, limit: 1, activeOnly: true)).FirstOrDefault();
+        }
+
         var persil = source.ConnectionName != null
             ? await FindCompanyPersilAsync(source, id, withDetail: true)
             : (await QueryPersil(source, "TOP (1)", "NotActive = 0 AND CAST(PersilID AS varchar(100)) = @persilId",

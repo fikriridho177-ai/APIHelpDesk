@@ -55,7 +55,7 @@ public class SensusMobileController(
         try
         {
             var rows = await persilReader.ListSensusAsync(source, wilayah);
-            var terpotong = rows.Count > PersilReader.MaxRows;
+            var terpotong = !PersilReader.UsesRnaKelapaMaster(source) && rows.Count > PersilReader.MaxRows;
             if (terpotong) rows.RemoveAt(rows.Count - 1);
             return Ok(new { sumber = source.Key, source.Komoditas, total = rows.Count, terpotong, rows });
         }
@@ -87,10 +87,10 @@ public class SensusMobileController(
             if (existing.PetugasUserId != userId)
                 return BadRequest(new { message = "ClientUuid sudah dipakai petugas lain." });
 
-            // Sudah pernah terkirim & tidak diminta revisi -> anggap sukses (sync ulang dari HP).
-            if (existing.Status != SnsStatus.Revisi)
+            // Pemilik masih boleh memperbaiki sensus selama belum diproses (SUBMITTED / REVISI).
+            if (existing.Status is not (SnsStatus.Submitted or SnsStatus.Revisi))
                 return Ok(new SnsMobileSubmitResponse(existing.Id, existing.SensusNo, existing.ClientUuid, existing.Status, true,
-                    "Data sudah pernah dikirim."));
+                    "Sensus sudah diproses dan tidak dapat diubah."));
         }
 
         var jenisForm=SensusBusinessContext.Form(body.Business,existing);
@@ -209,6 +209,17 @@ public class SensusMobileController(
         {
             await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync() : null;
 
+            if (existing != null && db.Database.IsNpgsql())
+            {
+                // Kunci baris agar approval yang berjalan bersamaan tidak tertimpa oleh edit petugas.
+                await db.SnsHeaders.FromSqlInterpolated($"SELECT * FROM \"TrnSnsHeader\" WHERE \"Id\" = {existing.Id} FOR UPDATE")
+                    .AsNoTracking().ToListAsync();
+                await db.Entry(existing).ReloadAsync();
+                if (existing.Status is not (SnsStatus.Submitted or SnsStatus.Revisi))
+                    return Ok(new SnsMobileSubmitResponse(existing.Id, existing.SensusNo, existing.ClientUuid, existing.Status, true,
+                        "Sensus sudah diproses dan tidak dapat diubah."));
+            }
+
             var header = existing ?? new SnsHeader { ClientUuid = body.ClientUuid, PetugasUserId = userId };
             var fromStatus = existing?.Status;
             var persilId = persil.PersilId ?? body.PersilId.Trim();
@@ -273,14 +284,15 @@ public class SensusMobileController(
             db.SnsHptDetails.AddRange(hptDetails);
             db.SnsFotos.AddRange(fotos);
 
+            var isRevision = existing != null && fromStatus == SnsStatus.Revisi;
             db.SnsLogs.Add(new SnsLog
             {
                 HeaderId = header.Id,
                 UserId = userId,
-                Action = existing == null ? "SUBMIT" : "RESUBMIT",
+                Action = existing == null ? "SUBMIT" : isRevision ? "RESUBMIT" : "EDIT",
                 FromStatus = fromStatus,
                 ToStatus = SnsStatus.Submitted,
-                Note = existing == null ? "Dikirim dari Android." : "Dikirim ulang setelah revisi."
+                Note = existing == null ? "Dikirim dari Android." : isRevision ? "Dikirim ulang setelah revisi." : "Diperbarui petugas sebelum approval."
             });
 
             await db.SaveChangesAsync();
