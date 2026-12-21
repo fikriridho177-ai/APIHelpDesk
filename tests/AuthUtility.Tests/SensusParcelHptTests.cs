@@ -90,15 +90,29 @@ public class SensusParcelHptTests
         Assert.Equal(0,value!.JumlahSerangan);
     }
 
+    [Theory]
+    [InlineData("APPROVED")]
+    [InlineData("REJECTED")]
+    public async Task ResubmittingProcessedParcelUuidReturnsExistingHeaderWithoutDuplicatingChildren(string status)
+    {
+        await using var db=Database();var uuid=Guid.NewGuid();
+        db.SnsHeaders.Add(new(){Id=9,ClientUuid=uuid,PetugasUserId=1,Status=status,HptDetails=new List<SnsHptDetail>{new(){HptId=1,JumlahSerangan=6},new(){HptId=2,JumlahSerangan=2}}});
+        await db.SaveChangesAsync();
+        var response=Assert.IsType<OkObjectResult>(await Controller(db).Submit(new(){ClientUuid=uuid}));
+        var result=Assert.IsType<SnsMobileSubmitResponse>(response.Value);Assert.True(result.Duplicate);Assert.Equal(9,result.Id);Assert.Equal(status,result.Status);
+        Assert.Single(db.SnsHeaders);Assert.Equal(2,await db.SnsHptDetails.CountAsync());
+    }
+
     [Fact]
-    public async Task ResubmittingSavedParcelUuidReturnsExistingHeaderWithoutDuplicatingChildren()
+    public async Task SubmittedParcelUuidProceedsAsEditableInsteadOfReturningDuplicate()
     {
         await using var db=Database();var uuid=Guid.NewGuid();
         db.SnsHeaders.Add(new(){Id=9,ClientUuid=uuid,PetugasUserId=1,Status="SUBMITTED",HptDetails=new List<SnsHptDetail>{new(){HptId=1,JumlahSerangan=6},new(){HptId=2,JumlahSerangan=2}}});
         await db.SaveChangesAsync();
-        var response=Assert.IsType<OkObjectResult>(await Controller(db).Submit(new(){ClientUuid=uuid}));
-        var result=Assert.IsType<SnsMobileSubmitResponse>(response.Value);Assert.True(result.Duplicate);Assert.Equal(9,result.Id);
-        Assert.Single(db.SnsHeaders);Assert.Equal(2,await db.SnsHptDetails.CountAsync());
+        var response=await Controller(db).Submit(new(){ClientUuid=uuid});
+        Assert.IsType<BadRequestObjectResult>(response);
+        Assert.Equal("SUBMITTED",db.SnsHeaders.Single().Status);
+        Assert.Equal(2,await db.SnsHptDetails.CountAsync());
     }
 
     [Fact]
