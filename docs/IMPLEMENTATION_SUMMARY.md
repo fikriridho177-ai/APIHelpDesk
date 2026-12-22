@@ -1,6 +1,6 @@
 # Ringkasan implementasi backend
 
-Dokumen ini mencatat pekerjaan backend yang mendukung HelpDesk-ASD dan WAD.
+Dokumen ini mencatat pekerjaan backend yang mendukung ASD-Integrated System dan WAD.
 
 ## Pekerjaan yang diselesaikan
 

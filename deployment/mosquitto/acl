@@ -1,4 +1,4 @@
-# ACL Mosquitto untuk HelpDesk-ASD.
+# ACL Mosquitto untuk ASD-Integrated System.
 # DataLogger dipakai firmware; WebViewer adalah akun browser
 # (nilainya di-embed saat build sebagai VITE_MQTT_USERNAME/VITE_MQTT_PASSWORD).
 # WebViewer hanya membaca status/telemetry/ack dan menulis ke topik cmd,
