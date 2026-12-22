@@ -88,6 +88,52 @@ public sealed class IotFirmwareServiceTests
     }
 
     [Fact]
+    public async Task Rejects_duplicate_target_and_version_without_leaving_extra_file()
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            await using var db = CreateDb();
+            var service = new IotFirmwareService(db, new IotFirmwareOptions
+            {
+                StoragePath = root,
+                MaxBytes = 1024
+            });
+            var metadata = new IotFirmwareUploadMetadata
+            {
+                PackageName = "AWLCR LITE",
+                Version = "1.0.5",
+                TargetMcu = "esp32",
+                CompatibleBoardProfiles = new[] { "esp32-devkit-v1" }
+            };
+
+            static FormFile BuildFile()
+            {
+                var bytes = Encoding.UTF8.GetBytes("firmware-binary");
+                var stream = new MemoryStream(bytes);
+                return new FormFile(stream, 0, bytes.Length, "file", "firmware.bin")
+                {
+                    Headers = new HeaderDictionary(),
+                    ContentType = "application/octet-stream"
+                };
+            }
+
+            var package = await service.StoreAsync(BuildFile(), metadata);
+            Assert.Equal("Active", package.Status);
+
+            var conflict = await Assert.ThrowsAsync<IotFirmwareConflictException>(() =>
+                service.StoreAsync(BuildFile(), metadata));
+            Assert.Contains("1.0.5", conflict.Message, StringComparison.Ordinal);
+            Assert.Single(db.IotFirmwarePackages);
+            Assert.Single(Directory.GetFiles(root));
+        }
+        finally
+        {
+            DeleteTempDirectory(root);
+        }
+    }
+
+    [Fact]
     public async Task Rejects_oversized_non_bin_and_non_esp8266_packages()
     {
         var root = CreateTempDirectory();

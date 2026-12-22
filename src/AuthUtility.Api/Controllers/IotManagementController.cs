@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using System.Text.Json;
 using AuthUtility.Api.IoT;
 using AuthUtility.Application.DTOs.IoT;
@@ -23,7 +24,8 @@ public sealed class IotManagementController(
     IotDiscoveryRegistry discoveries,
     IConfiguration configuration,
     Microsoft.Extensions.Options.IOptions<IotMqttOptions> mqttOptions,
-    ILogger<IotManagementController> logger
+    ILogger<IotManagementController> logger,
+    IotProvisioningService? provisioning = null
 ) : ControllerBase
 {
     [HttpGet("devices")]
@@ -63,6 +65,11 @@ public sealed class IotManagementController(
                 dto.LoggerId,
                 loggerCode,
                 loggerName,
+                dto.ChipId,
+                dto.MacAddress,
+                dto.OwnerType,
+                dto.OwnerId,
+                dto.OwnerLabel,
                 dto.Status,
                 dto.IsActive,
                 dto.LastSeenAt,
@@ -127,6 +134,12 @@ public sealed class IotManagementController(
             ? request.BoardRevision.Trim()
             : discovered?.BoardRevision ?? "";
 
+        var ownerType = CleanText(request.OwnerType, 64);
+        var ownerId = CleanText(request.OwnerId, 128);
+        var ownerLabel = CleanText(request.OwnerLabel, 200);
+        if (ownerType is not null && ownerLabel is null)
+            return BadRequest(new { message = "Nama pemilik wajib diisi jika tipe pemilik diisi." });
+
         var now = DateTimeOffset.UtcNow;
         var hardware = HardwareIdentityForBoard(boardType);
         var device = new IotDeviceAgent
@@ -143,6 +156,11 @@ public sealed class IotManagementController(
             Location = request.Location.Trim(),
             Description = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim(),
             LoggerId = request.LoggerId,
+            ChipId = discovered?.ChipId,
+            MacAddress = discovered?.MacAddress,
+            OwnerType = ownerType,
+            OwnerId = ownerType is null ? null : ownerId,
+            OwnerLabel = ownerLabel,
             // Perangkat baru harus bisa melakukan heartbeat pertama. Status
             // Disabled ditujukan untuk perangkat yang sengaja dinonaktifkan;
             // provisioning sendiri bukan tindakan disable.
@@ -155,6 +173,19 @@ public sealed class IotManagementController(
         var material = credentials.Create();
 
         db.IotDeviceAgents.Add(device);
+        if (ownerType is not null && ownerLabel is not null)
+        {
+            db.IotDeviceAssignments.Add(new IotDeviceAssignment
+            {
+                Id = Guid.NewGuid(),
+                DeviceAgentId = device.Id,
+                OwnerType = ownerType,
+                OwnerId = ownerId,
+                OwnerLabel = ownerLabel,
+                CreatedBy = CurrentUserId(),
+                StartedAt = now
+            });
+        }
         db.IotDeviceCredentials.Add(new IotDeviceCredential
         {
             Id = Guid.NewGuid(),
@@ -197,6 +228,35 @@ public sealed class IotManagementController(
             : Ok(ToDeviceDto(device));
     }
 
+    [HttpGet("devices/{deviceId}/assignments")]
+    public async Task<IActionResult> GetAssignments(string deviceId)
+    {
+        if (!await HasAccess(MenuPermission.Read))
+            return Forbid();
+
+        var device = await FindDevice(deviceId);
+        if (device is null)
+            return NotFound(new { message = "Perangkat tidak ditemukan." });
+
+        var assignments = await db.IotDeviceAssignments
+            .AsNoTracking()
+            .Where(x => x.DeviceAgentId == device.Id)
+            .OrderByDescending(x => x.StartedAt)
+            .ToListAsync(HttpContext.RequestAborted);
+        return Ok(assignments.Select(x => new IotDeviceAssignmentDto
+        {
+            Id = x.Id,
+            OwnerType = x.OwnerType,
+            OwnerId = x.OwnerId,
+            OwnerLabel = x.OwnerLabel,
+            Notes = x.Notes,
+            CreatedBy = x.CreatedBy,
+            StartedAt = x.StartedAt,
+            EndedAt = x.EndedAt,
+            IsCurrent = x.EndedAt is null
+        }));
+    }
+
     [HttpPatch("devices/{deviceId}")]
     public async Task<IActionResult> UpdateDevice(
         string deviceId,
@@ -208,6 +268,18 @@ public sealed class IotManagementController(
         var device = await FindDevice(deviceId);
         if (device is null)
             return NotFound(new { message = "Perangkat tidak ditemukan." });
+
+        string? requestedOwnerType = null;
+        string? requestedOwnerId = null;
+        string? requestedOwnerLabel = null;
+        if (request.OwnerType is not null)
+        {
+            requestedOwnerType = CleanText(request.OwnerType, 64);
+            requestedOwnerId = CleanText(request.OwnerId, 128);
+            requestedOwnerLabel = CleanText(request.OwnerLabel, 200);
+            if (requestedOwnerType is not null && requestedOwnerLabel is null)
+                return BadRequest(new { message = "Nama pemilik wajib diisi jika tipe pemilik diisi." });
+        }
 
         if (!string.IsNullOrWhiteSpace(request.Name)) device.Name = request.Name.Trim();
         if (!string.IsNullOrWhiteSpace(request.BoardType))
@@ -230,9 +302,95 @@ public sealed class IotManagementController(
             if (!device.IsActive)
                 device.Status = IotDeviceStatus.Disabled;
         }
-        device.UpdatedAt = DateTimeOffset.UtcNow;
+        var now = DateTimeOffset.UtcNow;
+        if (request.OwnerType is not null)
+        {
+            var activeAssignments = await db.IotDeviceAssignments
+                .Where(x => x.DeviceAgentId == device.Id && x.EndedAt == null)
+                .ToListAsync(HttpContext.RequestAborted);
+            if (requestedOwnerType is null)
+            {
+                var hadOwner = device.OwnerType is not null;
+                device.OwnerType = null;
+                device.OwnerId = null;
+                device.OwnerLabel = null;
+                foreach (var assignment in activeAssignments)
+                    assignment.EndedAt = now;
+                if (hadOwner)
+                    AddActivity(device.Id, "device", $"Kepemilikan perangkat {device.Name} dilepas.");
+            }
+            else if (!string.Equals(device.OwnerType, requestedOwnerType, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(device.OwnerId, requestedOwnerId, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(device.OwnerLabel, requestedOwnerLabel, StringComparison.Ordinal))
+            {
+                foreach (var assignment in activeAssignments)
+                    assignment.EndedAt = now;
+                device.OwnerType = requestedOwnerType;
+                device.OwnerId = requestedOwnerId;
+                device.OwnerLabel = requestedOwnerLabel;
+                db.IotDeviceAssignments.Add(new IotDeviceAssignment
+                {
+                    Id = Guid.NewGuid(),
+                    DeviceAgentId = device.Id,
+                    OwnerType = requestedOwnerType,
+                    OwnerId = requestedOwnerId,
+                    OwnerLabel = requestedOwnerLabel!,
+                    Notes = CleanText(request.OwnerNote, 500),
+                    CreatedBy = CurrentUserId(),
+                    StartedAt = now
+                });
+                AddActivity(device.Id, "device", $"Kepemilikan perangkat {device.Name} diubah ke {requestedOwnerLabel}.");
+            }
+        }
+        device.UpdatedAt = now;
         await db.SaveChangesAsync(HttpContext.RequestAborted);
         return Ok(ToDeviceDto(device));
+    }
+
+    [HttpPost("devices/{deviceId}/claim-code")]
+    public async Task<IActionResult> CreateClaimCode(string deviceId)
+    {
+        if (!await HasAccess(MenuPermission.Update))
+            return Forbid();
+
+        var device = await FindDevice(deviceId);
+        if (device is null)
+            return NotFound(new { message = "Perangkat tidak ditemukan." });
+        if (!device.IsActive || device.Status == IotDeviceStatus.Disabled)
+            return Conflict(new { message = "Perangkat nonaktif tidak dapat diklaim. Aktifkan kembali terlebih dahulu." });
+
+        var service = provisioning ?? new IotProvisioningService(db, credentials);
+        var claim = await service.CreateClaimAsync(device, CurrentUserId(), HttpContext.RequestAborted);
+        AddActivity(device.Id, "device", $"Kode klaim baru diterbitkan untuk {device.Name}.");
+        await db.SaveChangesAsync(HttpContext.RequestAborted);
+        return Ok(new IotDeviceClaimCodeResponse(device.Id, device.DeviceId, claim.ClaimCode, claim.ExpiresAt));
+    }
+
+    [HttpPost("devices/{deviceId}/rotate-key")]
+    public async Task<IActionResult> RotateDeviceKey(string deviceId)
+    {
+        if (!await HasAccess(MenuPermission.Update))
+            return Forbid();
+
+        var device = await FindDevice(deviceId);
+        if (device is null)
+            return NotFound(new { message = "Perangkat tidak ditemukan." });
+        if (!device.IsActive || device.Status == IotDeviceStatus.Disabled)
+            return Conflict(new { message = "Perangkat nonaktif tidak dapat berotasi kunci." });
+
+        var published = await mqttPublisher.PublishDeviceCommandAsync(
+            device.DeviceId,
+            new Dictionary<string, object?> { ["command"] = "rotate_key" },
+            HttpContext.RequestAborted);
+        if (!published)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new
+            {
+                message = "MQTT bridge belum terhubung; perintah rotasi kunci belum terkirim. Coba lagi setelah perangkat online."
+            });
+
+        AddActivity(device.Id, "device", $"Perintah rotasi kunci dikirim ke {device.Name}.");
+        await db.SaveChangesAsync(HttpContext.RequestAborted);
+        return Accepted(new { deviceId = device.DeviceId, message = "Perintah rotasi kunci dikirim ke perangkat." });
     }
 
     [HttpDelete("devices/{deviceId}")]
@@ -807,6 +965,51 @@ public sealed class IotManagementController(
             logger.LogWarning("Firmware upload ditolak: {Reason}", ex.Message);
             return BadRequest(new { message = ex.Message });
         }
+        catch (IotFirmwareConflictException ex)
+        {
+            logger.LogWarning("Firmware upload bentrok: {Reason}", ex.Message);
+            return Conflict(new { message = ex.Message });
+        }
+        catch (DbUpdateException ex)
+        {
+            logger.LogWarning(ex, "Firmware upload gagal disimpan karena duplikasi atau batas database.");
+            return Conflict(new
+            {
+                message = "Firmware dengan target MCU dan versi yang sama sudah ada. Gunakan nomor versi baru atau status paket lama."
+            });
+        }
+    }
+
+    [HttpPatch("firmware/{firmwareId:guid}/status")]
+    public async Task<IActionResult> UpdateFirmwareStatus(
+        Guid firmwareId,
+        [FromBody] IotFirmwareStatusRequest request)
+    {
+        if (!await HasAccess(MenuPermission.Update))
+            return Forbid();
+
+        var package = await db.IotFirmwarePackages.FindAsync(new object[] { firmwareId }, HttpContext.RequestAborted);
+        if (package is null)
+            return NotFound(new { message = "Firmware tidak ditemukan." });
+
+        var status = request.Status?.Trim();
+        if (string.Equals(status, "Active", StringComparison.OrdinalIgnoreCase))
+            status = "Active";
+        else if (string.Equals(status, "Withdrawn", StringComparison.OrdinalIgnoreCase))
+            status = "Withdrawn";
+        else
+            return BadRequest(new { message = "Status firmware hanya boleh Active atau Withdrawn." });
+
+        if (!string.Equals(package.Status, status, StringComparison.OrdinalIgnoreCase))
+        {
+            package.Status = status;
+            AddActivity(null, "firmware", status == "Withdrawn"
+                ? $"Firmware {package.Version} ditarik dari penugasan OTA."
+                : $"Firmware {package.Version} diaktifkan kembali.");
+            await db.SaveChangesAsync(HttpContext.RequestAborted);
+        }
+
+        return Ok(ToFirmwareDto(package));
     }
 
     [HttpPost("ota")]
@@ -822,6 +1025,8 @@ public sealed class IotManagementController(
             return NotFound(new { message = "Firmware tidak ditemukan." });
         if (!IotOtaRules.IsSupportedTargetMcu(package.TargetMcu))
             return BadRequest(new { message = "Target MCU firmware belum didukung untuk OTA." });
+        if (!string.Equals(package.Status, "Active", StringComparison.OrdinalIgnoreCase))
+            return Conflict(new { message = $"Firmware versi {package.Version} sudah ditarik dan tidak dapat ditugaskan." });
 
         var devices = new List<IotDeviceAgent>();
         foreach (var requestedId in request.DeviceIds)
@@ -1057,6 +1262,20 @@ public sealed class IotManagementController(
         }
     }
 
+    private string? CurrentUserId() =>
+        User.FindFirstValue(ClaimTypes.NameIdentifier)
+        ?? User.FindFirstValue(ClaimTypes.Name)
+        ?? User.Identity?.Name
+        ?? "system";
+
+    private static string? CleanText(string? value, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+        var trimmed = value.Trim();
+        return trimmed.Length > maxLength ? trimmed[..maxLength] : trimmed;
+    }
+
     private static string ToJson(JsonElement value) =>
         value.ValueKind == JsonValueKind.Undefined ? "{}" : value.GetRawText();
 
@@ -1072,6 +1291,11 @@ public sealed class IotManagementController(
         Location = x.Location,
         Description = x.Description,
         LoggerId = x.LoggerId,
+        ChipId = x.ChipId,
+        MacAddress = x.MacAddress,
+        OwnerType = x.OwnerType,
+        OwnerId = x.OwnerId,
+        OwnerLabel = x.OwnerLabel,
         Status = x.Status,
         IsActive = x.IsActive,
         LastSeenAt = x.LastSeenAt,
@@ -1131,6 +1355,7 @@ public sealed class IotManagementController(
         SizeBytes = x.SizeBytes,
         Sha256 = x.Sha256,
         SignatureStatus = x.SignatureStatus,
+        Status = string.IsNullOrWhiteSpace(x.Status) ? "Active" : x.Status,
         CreatedAt = x.CreatedAt
     };
 

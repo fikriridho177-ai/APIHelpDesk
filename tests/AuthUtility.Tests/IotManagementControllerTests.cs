@@ -416,6 +416,140 @@ public sealed class IotManagementControllerTests
         }
     }
 
+    [Fact]
+    public async Task Withdrawn_firmware_is_rejected_for_new_ota_assignment()
+    {
+        await using var db = CreateDb();
+        var controller = CreateManagementController(db, allow: true);
+        var device = new IotDeviceAgent
+        {
+            Id = Guid.NewGuid(),
+            DeviceId = "esp32-withdrawn",
+            Name = "Withdrawn target",
+            BoardType = "esp32-devkit-v1",
+            IsActive = true
+        };
+        var firmware = new IotFirmwarePackage
+        {
+            Id = Guid.NewGuid(),
+            PackageName = "AWLCR LITE",
+            Version = "1.0.5",
+            TargetMcu = "ESP32",
+            CompatibleBoardProfilesJson = "[\"esp32-devkit-v1\"]",
+            CompatibleHardwareRevisionsJson = "[]",
+            FileName = "firmware.bin",
+            StoragePath = "firmware.bin",
+            SizeBytes = 10,
+            Sha256 = "hash",
+            Status = "Active"
+        };
+        db.IotDeviceAgents.Add(device);
+        db.IotFirmwarePackages.Add(firmware);
+        await db.SaveChangesAsync();
+
+        var withdrawn = await controller.UpdateFirmwareStatus(firmware.Id, new IotFirmwareStatusRequest
+        {
+            Status = "Withdrawn"
+        });
+        Assert.IsType<OkObjectResult>(withdrawn);
+        Assert.Equal("Withdrawn", await db.IotFirmwarePackages.Select(x => x.Status).SingleAsync());
+
+        var rejected = await controller.CreateOta(new IotOtaCreateRequest
+        {
+            FirmwareId = firmware.Id,
+            DeviceIds = new[] { device.DeviceId }
+        });
+        var conflict = Assert.IsType<ConflictObjectResult>(rejected);
+        Assert.Contains("ditarik", JsonSerializer.Serialize(conflict.Value), StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(await db.IotOtaJobs.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Owner_assignment_history_records_changes_and_release()
+    {
+        await using var db = CreateDb();
+        var controller = CreateManagementController(db, allow: true);
+
+        var provisioned = await controller.ProvisionDevice(new IotDeviceProvisionRequest
+        {
+            DeviceId = "datalogger-owner-001",
+            Name = "DataLogger Owner",
+            BoardType = "esp32-devkit-v1",
+            OwnerType = "divisi",
+            OwnerId = "wad",
+            OwnerLabel = "Divisi WAD"
+        });
+        var created = Assert.IsType<CreatedAtActionResult>(provisioned);
+        var response = Assert.IsType<IotDeviceProvisionResponse>(created.Value);
+        Assert.Equal("Divisi WAD", response.Device.OwnerLabel);
+
+        var initial = await db.IotDeviceAssignments.SingleAsync();
+        Assert.Null(initial.EndedAt);
+        Assert.Equal("Divisi WAD", initial.OwnerLabel);
+
+        var changed = await controller.UpdateDevice("datalogger-owner-001", new IotDeviceUpdateRequest
+        {
+            Name = "DataLogger Owner",
+            OwnerType = "wilayah",
+            OwnerId = "wilayah-1",
+            OwnerLabel = "Wilayah 1",
+            OwnerNote = "Pindah tanggung jawab"
+        });
+        Assert.IsType<OkObjectResult>(changed);
+
+        var afterChange = await db.IotDeviceAssignments
+            .OrderBy(x => x.StartedAt)
+            .ToListAsync();
+        Assert.Equal(2, afterChange.Count);
+        Assert.NotNull(afterChange[0].EndedAt);
+        Assert.Null(afterChange[1].EndedAt);
+        Assert.Equal("Wilayah 1", afterChange[1].OwnerLabel);
+        Assert.Equal("Pindah tanggung jawab", afterChange[1].Notes);
+
+        var released = await controller.UpdateDevice("datalogger-owner-001", new IotDeviceUpdateRequest
+        {
+            Name = "DataLogger Owner",
+            OwnerType = ""
+        });
+        Assert.IsType<OkObjectResult>(released);
+        var device = await db.IotDeviceAgents.SingleAsync();
+        Assert.Null(device.OwnerType);
+        Assert.Null(device.OwnerLabel);
+        Assert.All(await db.IotDeviceAssignments.ToListAsync(), item => Assert.NotNull(item.EndedAt));
+
+        var history = await controller.GetAssignments("datalogger-owner-001");
+        var ok = Assert.IsType<OkObjectResult>(history);
+        var assignments = Assert.IsAssignableFrom<IEnumerable<IotDeviceAssignmentDto>>(ok.Value).ToList();
+        Assert.Equal(2, assignments.Count);
+        Assert.All(assignments, item => Assert.False(item.IsCurrent));
+    }
+
+    [Fact]
+    public async Task Management_claim_code_returns_one_time_code_for_active_device()
+    {
+        await using var db = CreateDb();
+        var controller = CreateManagementController(db, allow: true);
+        var device = new IotDeviceAgent
+        {
+            Id = Guid.NewGuid(),
+            DeviceId = "esp32-claim-code",
+            Name = "Claim code device",
+            BoardType = "esp32-devkit-v1",
+            IsActive = true
+        };
+        db.IotDeviceAgents.Add(device);
+        await db.SaveChangesAsync();
+
+        var response = await controller.CreateClaimCode(device.DeviceId);
+
+        var ok = Assert.IsType<OkObjectResult>(response);
+        var claim = Assert.IsType<IotDeviceClaimCodeResponse>(ok.Value);
+        Assert.Equal(device.DeviceId, claim.DeviceId);
+        Assert.StartsWith("clm_", claim.ClaimCode, StringComparison.Ordinal);
+        Assert.True(claim.ExpiresAt > DateTimeOffset.UtcNow);
+        Assert.Single(await db.IotProvisioningClaims.ToListAsync());
+    }
+
     private static IotManagementController CreateManagementController(AppDbContext db, bool allow)
     {
         var credentials = new IotDeviceCredentialService(db);
@@ -458,6 +592,11 @@ public sealed class IotManagementControllerTests
         public bool IsConnected => true;
 
         public Task<bool> PublishOtaCommandAsync(
+            string deviceId,
+            IReadOnlyDictionary<string, object?> payload,
+            CancellationToken cancellationToken = default) => Task.FromResult(true);
+
+        public Task<bool> PublishDeviceCommandAsync(
             string deviceId,
             IReadOnlyDictionary<string, object?> payload,
             CancellationToken cancellationToken = default) => Task.FromResult(true);

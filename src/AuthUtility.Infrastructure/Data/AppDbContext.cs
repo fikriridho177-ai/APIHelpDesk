@@ -83,6 +83,8 @@ public class AppDbContext : DbContext
     public DbSet<IotOtaJob> IotOtaJobs => Set<IotOtaJob>();
     public DbSet<IotOtaEvent> IotOtaEvents => Set<IotOtaEvent>();
     public DbSet<IotActivityEvent> IotActivityEvents => Set<IotActivityEvent>();
+    public DbSet<IotDeviceAssignment> IotDeviceAssignments => Set<IotDeviceAssignment>();
+    public DbSet<IotProvisioningClaim> IotProvisioningClaims => Set<IotProvisioningClaim>();
 
     // QC module (PostgreSQL HelpDesk — transaksi QC). Lihat 2026-11-11-qc-core-schema.sql
     public DbSet<QcForm> QcForms => Set<QcForm>();
@@ -530,6 +532,43 @@ public class AppDbContext : DbContext
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
             entity.Property(x => x.CapabilitiesJson).HasColumnType("jsonb");
             entity.Property(x => x.LoggerId).HasColumnName("LoggerID");
+            entity.Property(x => x.ChipId).HasMaxLength(64);
+            entity.Property(x => x.MacAddress).HasMaxLength(64);
+            entity.Property(x => x.OwnerType).HasMaxLength(64);
+            entity.Property(x => x.OwnerId).HasMaxLength(128);
+            entity.Property(x => x.OwnerLabel).HasMaxLength(200);
+        });
+
+        modelBuilder.Entity<IotDeviceAssignment>(entity =>
+        {
+            entity.ToTable("TrnIotDeviceAssignment");
+            entity.HasKey(x => x.Id);
+            entity.HasIndex(x => new { x.DeviceAgentId, x.StartedAt });
+            entity.Property(x => x.OwnerType).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.OwnerId).HasMaxLength(128);
+            entity.Property(x => x.OwnerLabel).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.Notes).HasMaxLength(500);
+            entity.Property(x => x.CreatedBy).HasMaxLength(128);
+            entity.HasOne(x => x.DeviceAgent)
+                .WithMany(x => x.Assignments)
+                .HasForeignKey(x => x.DeviceAgentId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<IotProvisioningClaim>(entity =>
+        {
+            entity.ToTable("TrnIotProvisioningClaim");
+            entity.HasKey(x => x.Id);
+            entity.HasIndex(x => x.CodePrefix).IsUnique();
+            entity.HasIndex(x => new { x.DeviceAgentId, x.ExpiresAt });
+            entity.Property(x => x.CodePrefix).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Salt).HasColumnType("bytea").IsRequired();
+            entity.Property(x => x.CodeHash).HasColumnType("bytea").IsRequired();
+            entity.Property(x => x.CreatedBy).HasMaxLength(128);
+            entity.HasOne(x => x.DeviceAgent)
+                .WithMany(x => x.ProvisioningClaims)
+                .HasForeignKey(x => x.DeviceAgentId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<IotDeviceCredential>(entity =>
@@ -626,6 +665,7 @@ public class AppDbContext : DbContext
             entity.Property(x => x.StoragePath).HasMaxLength(500).IsRequired();
             entity.Property(x => x.Sha256).HasMaxLength(128).IsRequired();
             entity.Property(x => x.SignatureStatus).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(32).IsRequired().HasDefaultValue("Active");
         });
 
         modelBuilder.Entity<IotOtaJob>(entity =>

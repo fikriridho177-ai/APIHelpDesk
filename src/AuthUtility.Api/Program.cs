@@ -83,6 +83,7 @@ builder.Services.AddDbContext<RSUPPKBDbContext>(options =>
 builder.Services.AddScoped<IJwtTokenService, JwtTokenService>();
 builder.Services.AddScoped<IPermissionService, PermissionService>();
 builder.Services.AddScoped<IIotDeviceCredentialService, IotDeviceCredentialService>();
+builder.Services.AddScoped<IotProvisioningService>();
 builder.Services.Configure<IotDeviceOptions>(builder.Configuration.GetSection("IoT"));
 builder.Services.Configure<IotFirmwareOptions>(builder.Configuration.GetSection("IoT:Firmware"));
 builder.Services.Configure<AuthUtility.Api.IoT.PayloadInspectorOptions>(

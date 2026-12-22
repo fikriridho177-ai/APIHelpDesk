@@ -15,6 +15,11 @@ public sealed record IotDeviceDto
     public string Location { get; init; } = "";
     public string? Description { get; init; }
     public int? LoggerId { get; init; }
+    public string? ChipId { get; init; }
+    public string? MacAddress { get; init; }
+    public string? OwnerType { get; init; }
+    public string? OwnerId { get; init; }
+    public string? OwnerLabel { get; init; }
     public IotDeviceStatus Status { get; init; }
     public bool IsActive { get; init; }
     public DateTimeOffset? LastSeenAt { get; init; }
@@ -37,6 +42,9 @@ public sealed record IotDeviceProvisionRequest
     public string Location { get; init; } = "";
     public string? Description { get; init; }
     public int? LoggerId { get; init; }
+    public string? OwnerType { get; init; }
+    public string? OwnerId { get; init; }
+    public string? OwnerLabel { get; init; }
 }
 
 public sealed record IotDeviceProvisionResponse(IotDeviceDto Device, string DeviceKey);
@@ -50,6 +58,55 @@ public sealed record IotDeviceUpdateRequest
     public string? Description { get; init; }
     public bool? IsActive { get; init; }
     public int? LoggerId { get; init; }
+    public string? OwnerType { get; init; }
+    public string? OwnerId { get; init; }
+    public string? OwnerLabel { get; init; }
+    public string? OwnerNote { get; init; }
+}
+
+public sealed record IotDeviceAssignmentDto
+{
+    public Guid Id { get; init; }
+    public string OwnerType { get; init; } = "";
+    public string? OwnerId { get; init; }
+    public string OwnerLabel { get; init; } = "";
+    public string? Notes { get; init; }
+    public string? CreatedBy { get; init; }
+    public DateTimeOffset StartedAt { get; init; }
+    public DateTimeOffset? EndedAt { get; init; }
+    public bool IsCurrent { get; init; }
+}
+
+public sealed record IotDeviceClaimCodeResponse(
+    Guid DeviceAgentId,
+    string DeviceId,
+    string ClaimCode,
+    DateTimeOffset ExpiresAt);
+
+public sealed record IotDeviceClaimRequest
+{
+    public string ClaimCode { get; init; } = "";
+    public string? ChipId { get; init; }
+    public string? MacAddress { get; init; }
+    public string? FirmwareVersion { get; init; }
+    public string? DeviceType { get; init; }
+    public string? Platform { get; init; }
+    public string? BoardType { get; init; }
+    public string? BoardRevision { get; init; }
+}
+
+public sealed record IotDeviceClaimResponse(string DeviceId, string DeviceKey);
+
+public sealed record IotDeviceRotateKeyRequest
+{
+    public string? DeviceId { get; init; }
+}
+
+public sealed record IotDeviceRotateKeyResponse(string DeviceId, string DeviceKey);
+
+public sealed record IotFirmwareStatusRequest
+{
+    public string Status { get; init; } = "Active";
 }
 
 public sealed record IotDeviceHeartbeatRequest
@@ -146,6 +203,7 @@ public sealed record IotFirmwareDto
     public long SizeBytes { get; init; }
     public string Sha256 { get; init; } = "";
     public string SignatureStatus { get; init; } = "";
+    public string Status { get; init; } = "Active";
     public DateTimeOffset CreatedAt { get; init; }
 }
 

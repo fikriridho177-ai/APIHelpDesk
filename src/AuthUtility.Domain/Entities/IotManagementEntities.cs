@@ -60,6 +60,16 @@ public class IotDeviceAgent
 
     public int? LoggerId { get; set; }
 
+    public string? ChipId { get; set; }
+
+    public string? MacAddress { get; set; }
+
+    public string? OwnerType { get; set; }
+
+    public string? OwnerId { get; set; }
+
+    public string? OwnerLabel { get; set; }
+
     public IotDeviceStatus Status { get; set; } = IotDeviceStatus.Offline;
 
     public bool IsActive { get; set; } = true;
@@ -95,6 +105,58 @@ public class IotDeviceAgent
     public ICollection<IotOtaJob> OtaJobs { get; set; } = new List<IotOtaJob>();
 
     public ICollection<IotActivityEvent> ActivityEvents { get; set; } = new List<IotActivityEvent>();
+
+    public ICollection<IotDeviceAssignment> Assignments { get; set; } = new List<IotDeviceAssignment>();
+
+    public ICollection<IotProvisioningClaim> ProvisioningClaims { get; set; } = new List<IotProvisioningClaim>();
+}
+
+public class IotDeviceAssignment
+{
+    public Guid Id { get; set; }
+
+    public Guid DeviceAgentId { get; set; }
+
+    public string OwnerType { get; set; } = "";
+
+    public string? OwnerId { get; set; }
+
+    public string OwnerLabel { get; set; } = "";
+
+    public string? Notes { get; set; }
+
+    public string? CreatedBy { get; set; }
+
+    public DateTimeOffset StartedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    public DateTimeOffset? EndedAt { get; set; }
+
+    public IotDeviceAgent DeviceAgent { get; set; } = null!;
+}
+
+public class IotProvisioningClaim
+{
+    public Guid Id { get; set; }
+
+    public Guid DeviceAgentId { get; set; }
+
+    public string CodePrefix { get; set; } = "";
+
+    public byte[] Salt { get; set; } = Array.Empty<byte>();
+
+    public byte[] CodeHash { get; set; } = Array.Empty<byte>();
+
+    public string? CreatedBy { get; set; }
+
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    public DateTimeOffset ExpiresAt { get; set; }
+
+    public DateTimeOffset? UsedAt { get; set; }
+
+    public DateTimeOffset? RevokedAt { get; set; }
+
+    public IotDeviceAgent DeviceAgent { get; set; } = null!;
 }
 
 public class IotDeviceCredential
@@ -249,6 +311,8 @@ public class IotFirmwarePackage
     public string Sha256 { get; set; } = "";
 
     public string SignatureStatus { get; set; } = "unsigned";
+
+    public string Status { get; set; } = "Active";
 
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 

@@ -29,6 +29,10 @@ public interface IIotDeviceCredentialService
     Task<IotAuthenticatedDevice?> AuthenticateAsync(
         string? plaintextKey,
         CancellationToken cancellationToken = default);
+
+    Task<IotDeviceCredentialMaterial> RotateAsync(
+        Guid deviceAgentId,
+        CancellationToken cancellationToken = default);
 }
 
 public sealed class IotDeviceCredentialService(AppDbContext db) : IIotDeviceCredentialService
@@ -82,6 +86,31 @@ public sealed class IotDeviceCredentialService(AppDbContext db) : IIotDeviceCred
             return null;
 
         return new IotAuthenticatedDevice(credential.DeviceAgent, credential);
+    }
+
+    public async Task<IotDeviceCredentialMaterial> RotateAsync(
+        Guid deviceAgentId,
+        CancellationToken cancellationToken = default)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var active = await db.IotDeviceCredentials
+            .Where(x => x.DeviceAgentId == deviceAgentId && x.RevokedAt == null)
+            .ToListAsync(cancellationToken);
+        foreach (var credential in active)
+            credential.RevokedAt = now;
+
+        var material = Create();
+        db.IotDeviceCredentials.Add(new IotDeviceCredential
+        {
+            Id = Guid.NewGuid(),
+            DeviceAgentId = deviceAgentId,
+            KeyPrefix = material.Prefix,
+            Salt = material.Salt,
+            KeyHash = material.Hash,
+            CreatedAt = now
+        });
+        await db.SaveChangesAsync(cancellationToken);
+        return material;
     }
 
     private static bool TryParse(

@@ -41,6 +41,11 @@ public interface IIotMqttPublisher
         string deviceId,
         IReadOnlyDictionary<string, object?> payload,
         CancellationToken cancellationToken = default);
+
+    Task<bool> PublishDeviceCommandAsync(
+        string deviceId,
+        IReadOnlyDictionary<string, object?> payload,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -206,6 +211,38 @@ public sealed class MqttBridgeService(
         catch (Exception ex)
         {
             logger.LogError(ex, "Gagal mempublikasikan perintah OTA untuk {DeviceId}.", deviceId);
+            return false;
+        }
+    }
+
+    public async Task<bool> PublishDeviceCommandAsync(
+        string deviceId,
+        IReadOnlyDictionary<string, object?> payload,
+        CancellationToken cancellationToken = default)
+    {
+        if (_client?.IsConnected != true)
+        {
+            logger.LogWarning(
+                "Perintah device untuk {DeviceId} tidak terkirim: MQTT bridge tidak terhubung.",
+                deviceId);
+            return false;
+        }
+
+        try
+        {
+            var message = new MqttApplicationMessageBuilder()
+                .WithTopic($"{Prefix}/devices/{deviceId}/cmd")
+                .WithPayload(JsonSerializer.Serialize(payload, JsonOptions))
+                .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce)
+                .Build();
+
+            await _client.PublishAsync(message, cancellationToken);
+            logger.LogInformation("Perintah device dipublikasikan untuk {DeviceId}.", deviceId);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Gagal mempublikasikan perintah device untuk {DeviceId}.", deviceId);
             return false;
         }
     }

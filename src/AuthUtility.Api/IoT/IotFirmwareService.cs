@@ -19,6 +19,8 @@ public sealed class IotFirmwareOptions
 
 public sealed class IotFirmwareValidationException(string message) : Exception(message);
 
+public sealed class IotFirmwareConflictException(string message) : Exception(message);
+
 public sealed class IotFirmwareService
 {
     private readonly AppDbContext db;
@@ -46,6 +48,15 @@ public sealed class IotFirmwareService
         CancellationToken cancellationToken = default)
     {
         ValidateMetadata(file, metadata);
+
+        var targetMcu = metadata.TargetMcu.Trim().ToUpperInvariant();
+        var version = metadata.Version.Trim();
+        var duplicate = await db.IotFirmwarePackages
+            .AsNoTracking()
+            .AnyAsync(x => x.TargetMcu == targetMcu && x.Version == version, cancellationToken);
+        if (duplicate)
+            throw new IotFirmwareConflictException(
+                $"Firmware versi {version} untuk target {targetMcu} sudah ada. Gunakan nomor versi baru atau status paket lama.");
 
         var root = GetStorageRoot();
         Directory.CreateDirectory(root);
@@ -84,8 +95,8 @@ public sealed class IotFirmwareService
             {
                 Id = Guid.NewGuid(),
                 PackageName = metadata.PackageName.Trim(),
-                Version = metadata.Version.Trim(),
-                TargetMcu = metadata.TargetMcu.Trim().ToUpperInvariant(),
+                Version = version,
+                TargetMcu = targetMcu,
                 CompatibleBoardProfilesJson = JsonSerializer.Serialize(Normalize(metadata.CompatibleBoardProfiles)),
                 CompatibleHardwareRevisionsJson = JsonSerializer.Serialize(Normalize(metadata.CompatibleHardwareRevisions)),
                 Notes = string.IsNullOrWhiteSpace(metadata.Notes) ? null : metadata.Notes.Trim(),
@@ -94,6 +105,7 @@ public sealed class IotFirmwareService
                 SizeBytes = totalBytes,
                 Sha256 = Convert.ToHexString(hash.GetHashAndReset()),
                 SignatureStatus = "unsigned",
+                Status = "Active",
                 CreatedAt = DateTimeOffset.UtcNow
             };
 

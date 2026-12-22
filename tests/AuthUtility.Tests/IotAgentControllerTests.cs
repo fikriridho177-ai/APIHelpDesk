@@ -210,6 +210,83 @@ public sealed class IotAgentControllerTests
         Assert.Equal(7, saved.ReportedVersion);
     }
 
+    [Fact]
+    public async Task Claim_is_one_time_binds_hardware_and_revokes_previous_key()
+    {
+        await using var db = CreateDb();
+        var (device, oldMaterial) = await SeedDeviceAsync(db, "esp32-claim-flow");
+        device.ChipId = "chip-abc-123";
+        await db.SaveChangesAsync();
+
+        var credentials = new IotDeviceCredentialService(db);
+        var provisioning = new IotProvisioningService(db, credentials);
+        var claim = await provisioning.CreateClaimAsync(device, "admin");
+
+        var controller = CreateController(db);
+        var mismatch = await controller.Claim(new IotDeviceClaimRequest
+        {
+            ClaimCode = claim.ClaimCode,
+            ChipId = "chip-wrong",
+            MacAddress = "mac-1"
+        });
+        Assert.IsType<ConflictObjectResult>(mismatch);
+        Assert.Null(await db.IotProvisioningClaims.Select(x => x.UsedAt).SingleAsync());
+
+        var claimed = await controller.Claim(new IotDeviceClaimRequest
+        {
+            ClaimCode = claim.ClaimCode,
+            ChipId = "chip-abc-123",
+            MacAddress = "mac-1",
+            FirmwareVersion = "1.0.5"
+        });
+        var ok = Assert.IsType<OkObjectResult>(claimed);
+        var response = Assert.IsType<IotDeviceClaimResponse>(ok.Value);
+        Assert.Equal(device.DeviceId, response.DeviceId);
+        Assert.StartsWith("iot_", response.DeviceKey, StringComparison.Ordinal);
+        Assert.NotEqual(oldMaterial.PlaintextKey, response.DeviceKey);
+
+        var savedDevice = await db.IotDeviceAgents.SingleAsync();
+        Assert.Equal("mac-1", savedDevice.MacAddress);
+        Assert.Null(await credentials.AuthenticateAsync(oldMaterial.PlaintextKey));
+        var authenticated = await credentials.AuthenticateAsync(response.DeviceKey);
+        Assert.NotNull(authenticated);
+        Assert.Equal(device.Id, authenticated.Device.Id);
+
+        var reused = await controller.Claim(new IotDeviceClaimRequest
+        {
+            ClaimCode = claim.ClaimCode,
+            ChipId = "chip-abc-123"
+        });
+        Assert.IsType<BadRequestObjectResult>(reused);
+    }
+
+    [Fact]
+    public async Task Credential_rotation_revokes_old_key_and_returns_working_new_key()
+    {
+        await using var db = CreateDb();
+        var (device, material) = await SeedDeviceAsync(db, "esp32-rotate-flow");
+        var controller = CreateController(db);
+        Authenticate(controller, material.PlaintextKey);
+
+        var rotated = await controller.RotateCredentials();
+
+        var ok = Assert.IsType<OkObjectResult>(rotated);
+        var response = Assert.IsType<IotDeviceRotateKeyResponse>(ok.Value);
+        Assert.Equal(device.DeviceId, response.DeviceId);
+        Assert.StartsWith("iot_", response.DeviceKey, StringComparison.Ordinal);
+        Assert.NotEqual(material.PlaintextKey, response.DeviceKey);
+
+        var credentials = new IotDeviceCredentialService(db);
+        Assert.Null(await credentials.AuthenticateAsync(material.PlaintextKey));
+        var authenticated = await credentials.AuthenticateAsync(response.DeviceKey);
+        Assert.NotNull(authenticated);
+        Assert.Equal(device.Id, authenticated.Device.Id);
+
+        var stale = CreateController(db);
+        Authenticate(stale, material.PlaintextKey);
+        Assert.IsType<UnauthorizedObjectResult>(await stale.RotateCredentials());
+    }
+
     private static IotAgentController CreateController(AppDbContext db, IotDeviceOptions? options = null)
     {
         var service = new IotDeviceCredentialService(db);

@@ -20,9 +20,51 @@ public sealed class IotAgentController(
     IotDiscoveryRegistry discoveries,
     IOptions<IotDeviceOptions> options,
     ILogger<IotAgentController> logger,
-    IotFirmwareService? firmware = null
+    IotFirmwareService? firmware = null,
+    IotProvisioningService? provisioning = null
 ) : ControllerBase
 {
+    [HttpPost("claim")]
+    [AllowAnonymous]
+    [RequestSizeLimit(8 * 1024)]
+    public async Task<IActionResult> Claim([FromBody] IotDeviceClaimRequest request)
+    {
+        var service = provisioning ?? new IotProvisioningService(db, credentials);
+        var result = await service.RedeemAsync(request, HttpContext.RequestAborted);
+        if (!result.Success)
+        {
+            logger.LogWarning("Klaim perangkat ditolak: {Reason}", result.Failure);
+            var body = new { message = result.Message ?? "Klaim perangkat gagal." };
+            return result.Failure is IotClaimFailureKind.HardwareMismatch
+                or IotClaimFailureKind.DeviceDisabled
+                ? Conflict(body)
+                : BadRequest(body);
+        }
+
+        logger.LogInformation("Perangkat {DeviceId} berhasil diklaim.", result.Device!.DeviceId);
+        return Ok(new IotDeviceClaimResponse(result.Device.DeviceId, result.DeviceKey!));
+    }
+
+    [HttpPost("credentials/rotate")]
+    public async Task<IActionResult> RotateCredentials()
+    {
+        var authentication = await AuthenticateAsync();
+        if (authentication.Error is not null)
+            return authentication.Error;
+
+        var device = authentication.Device!;
+        var material = await credentials.RotateAsync(device.Id, HttpContext.RequestAborted);
+        db.IotActivityEvents.Add(new IotActivityEvent
+        {
+            DeviceAgentId = device.Id,
+            EventType = "device",
+            Message = $"Kunci API perangkat {device.Name} dirotasi.",
+            OccurredAt = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync(HttpContext.RequestAborted);
+        return Ok(new IotDeviceRotateKeyResponse(device.DeviceId, material.PlaintextKey));
+    }
+
     [HttpPost("discover")]
     [AllowAnonymous]
     [RequestSizeLimit(8 * 1024)]
@@ -89,6 +131,7 @@ public sealed class IotAgentController(
                 HttpContext.RequestAborted);
 
         UpdateLastSeen(device, request.DeviceTimestamp, request.FirmwareVersion, request.IpAddress, request.Rssi, request.UptimeSeconds, receivedAt);
+        BindHardwareIdentity(device, request.ChipId, request.MacAddress);
         device.CapabilitiesJson = IotHardwareSnapshot.CreateJson(
             request.MacAddress,
             request.ChipId,
@@ -408,6 +451,7 @@ public sealed class IotAgentController(
             var path = service.GetSafeFilePath(assigned.FirmwarePackage);
             if (!System.IO.File.Exists(path))
                 return NotFound(new { message = "File firmware tidak ditemukan." });
+            Response.Headers["Connection"] = "close";
             return PhysicalFile(path, "application/octet-stream", assigned.FirmwarePackage.FileName, enableRangeProcessing: true);
         }
         catch (IotFirmwareValidationException ex)
@@ -449,6 +493,7 @@ public sealed class IotAgentController(
                 return NotFound(new { message = "File firmware tidak ditemukan." });
 
             Response.Headers["X-Firmware-Sha256"] = job.FirmwarePackage.Sha256;
+            Response.Headers["Connection"] = "close";
             return PhysicalFile(path, "application/octet-stream", job.FirmwarePackage.FileName, enableRangeProcessing: true);
         }
         catch (IotFirmwareValidationException ex)
@@ -517,6 +562,17 @@ public sealed class IotAgentController(
 
         logger.LogWarning("IoT agent request rejected due to invalid device credential.");
         return (null, Unauthorized(new { message = "Device credential tidak valid." }));
+    }
+
+    private static void BindHardwareIdentity(
+        IotDeviceAgent device,
+        string? chipId,
+        string? macAddress)
+    {
+        if (string.IsNullOrWhiteSpace(device.ChipId) && !string.IsNullOrWhiteSpace(chipId))
+            device.ChipId = chipId.Trim();
+        if (string.IsNullOrWhiteSpace(device.MacAddress) && !string.IsNullOrWhiteSpace(macAddress))
+            device.MacAddress = macAddress.Trim();
     }
 
     private static IActionResult? ValidateIdentity(IotDeviceAgent device, string? requestDeviceId)
