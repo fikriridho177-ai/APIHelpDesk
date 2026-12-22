@@ -42,20 +42,25 @@ public class WorkflowNotificationsController(
     [HttpGet]
     public async Task<IActionResult> List(CancellationToken ct)
     {
-        var (gis, rna) = await VisibleAsync(ct);
-        var gisCount = await gis.CountAsync(x => !x.Read, ct);
-        var rnaCount = await rna.CountAsync(x => !x.Read, ct);
-        var items = await gis.OrderByDescending(x => x.OccurredAt).ThenByDescending(x => x.EventId).Take(40).ToListAsync(ct);
-        items.AddRange(await rna.OrderByDescending(x => x.OccurredAt).ThenByDescending(x => x.EventId).Take(40).ToListAsync(ct));
-        return Ok(new { unread = gisCount + rnaCount, items = items.OrderByDescending(x => x.OccurredAt).ThenByDescending(x => x.EventId).Take(40) });
+        var scope = await VisibleAsync(ct);
+        var gisCount = await scope.Gis.CountAsync(x => !x.Read, ct);
+        var rnaCount = await scope.Rna.CountAsync(x => !x.Read, ct);
+        var items = await scope.Gis.OrderByDescending(x => x.OccurredAt).ThenByDescending(x => x.EventId).Take(40).ToListAsync(ct);
+        items.AddRange(await scope.Rna.OrderByDescending(x => x.OccurredAt).ThenByDescending(x => x.EventId).Take(40).ToListAsync(ct));
+        return Ok(new
+        {
+            unread = gisCount + rnaCount,
+            enabled = scope.Enabled,
+            items = items.OrderByDescending(x => x.OccurredAt).ThenByDescending(x => x.EventId).Take(40),
+        });
     }
 
     [HttpPost("{stream}/{id:long}/read")]
     public async Task<IActionResult> MarkRead(string stream, long id, CancellationToken ct)
     {
         if (stream is not ("GIS" or "RNA")) return NotFound();
-        var (gis, rna) = await VisibleAsync(ct);
-        if (!await (stream == "GIS" ? gis : rna).AnyAsync(x => x.EventId == id, ct)) return NotFound();
+        var scope = await VisibleAsync(ct);
+        if (!await (stream == "GIS" ? scope.Gis : scope.Rna).AnyAsync(x => x.EventId == id, ct)) return NotFound();
         var userId = UserId;
         var receiptStream = stream == "GIS" ? GisReceiptStream : stream;
         if (db.Database.IsRelational())
@@ -71,16 +76,33 @@ public class WorkflowNotificationsController(
         return NoContent();
     }
 
-    private async Task<(IQueryable<Notice> Gis, IQueryable<Notice> Rna)> VisibleAsync(CancellationToken ct)
+    private sealed record VisibleScope(IQueryable<Notice> Gis, IQueryable<Notice> Rna, bool Enabled);
+
+    private static (bool Rna, bool Gis) DivisionScope(UtlGroup? group)
+    {
+        if (group == null || !group.Active) return (false, false);
+        var tokens = (group.Code + " " + group.Name)
+            .Split(new[] { ' ', '_', '-', '/', '.', ',', '(', ')' }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(x => x.ToUpperInvariant())
+            .ToHashSet();
+        if (tokens.Contains("WAD") || tokens.Contains("IOT")) return (false, false);
+        return (tokens.Contains("RNA"), tokens.Contains("GIS"));
+    }
+
+    private async Task<VisibleScope> VisibleAsync(CancellationToken ct)
     {
         var id = UserId;
+        var user = await db.Users.AsNoTracking().Include(x => x.Group)
+            .FirstOrDefaultAsync(x => x.Id == id && x.Active, ct);
+        var (inRna, inGis) = DivisionScope(user?.Group);
         var admin = await permissions.IsSuperAdminAsync(User);
-        var gisRead = admin || await Has(GisController.MenuCode, MenuPermission.Read);
+        if (admin) (inRna, inGis) = (true, true);
+        var enabled = inRna || inGis;
+        var gisRead = inGis && (admin || await Has(GisController.MenuCode, MenuPermission.Read));
         var gisReview = gisRead && (admin || await Has(GisController.MenuCode, MenuPermission.Update) ||
             await Has(GisController.MenuCode, MenuPermission.Approve));
-        var rnaOwn = admin || await Has(SnsMenu.Mobile, MenuPermission.Create);
-        var rnaReview = admin || (await Has(SnsMenu.Approval, MenuPermission.Read) && await Has(SnsMenu.Approval, MenuPermission.Approve));
-        var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id && x.Active, ct);
+        var rnaOwn = inRna && (admin || await Has(SnsMenu.Mobile, MenuPermission.Create));
+        var rnaReview = inRna && (admin || (await Has(SnsMenu.Approval, MenuPermission.Read) && await Has(SnsMenu.Approval, MenuPermission.Approve)));
         var companyIds = user == null || admin || !(gisReview || rnaReview)
             ? new List<int>()
             : await db.GroupCompanies.AsNoTracking().Where(x => x.GroupId == user.GroupId).Select(x => x.CompanyId).ToListAsync(ct);
@@ -131,7 +153,7 @@ public class WorkflowNotificationsController(
                       OccurredAt = log.CreatedAt, Review = header.PetugasUserId != id,
                       Read = reads.Any(r => r.Stream == "RNA" && r.EventId == log.Id),
                   };
-        return (gis, rna);
+        return new VisibleScope(gis, rna, enabled);
     }
 
     private Task<bool> Has(string menu, MenuPermission permission) => permissions.HasPermissionAsync(User, menu, permission);

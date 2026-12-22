@@ -23,7 +23,8 @@ public partial class PersilReader(MyPADDbContext myPad, RSUPPKBDbContext rsuppkb
     public record Persil(string Sumber, string Kode, string? Afdeling, string? Wilayah, double? Latitude, double? Longitude, string? PersilId,
         [property: JsonPropertyName("persil"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PersilKode = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, object?>? Detail = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SensusPersilContext? Sensus = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SensusPersilContext? Sensus = null,
+        [property: JsonPropertyName("kodeSubPersil"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? KodeSubPersil = null);
 
     // Kolom yang dianggap "persil" (diambil yang pertama ada di tabel).
     private static readonly string[] PersilColumns = ["KodePersil", "Persil", "NamaPersil", "NoPersil"];

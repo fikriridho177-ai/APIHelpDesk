@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using AuthUtility.Api.Configuration;
 using Microsoft.Data.SqlClient;
 
@@ -69,7 +69,8 @@ public partial class PersilReader
     }
 
     private async Task<List<T>> QueryCompanyPersilsAsync<T>(Source source, Func<Dictionary<string, object?>, T> map,
-        string? region = null, string? search = null, string? id = null, int? limit = MaxRows + 1)
+        string? region = null, string? search = null, string? id = null, int? limit = MaxRows + 1,
+        bool rnaKelapaMaster = false, bool activeOnly = false)
     {
         await using var connection = OpenCompanyConnection(source);
         await connection.OpenAsync();
@@ -79,7 +80,8 @@ public partial class PersilReader
         if (code == "NULL" && subparcel == "NULL")
             throw new InvalidOperationException("View persil tidak menyediakan kolom kode persil.");
 
-        var parcel = FirstText(code, subparcel);
+        var parcel = rnaKelapaMaster ? ColumnText(columns, ["KodePersil"]) : FirstText(code, subparcel);
+        if (parcel == "NULL") throw new InvalidOperationException("Master persil RNA tidak memiliki kolom KodePersil.");
         var wilayah = ColumnText(columns, RegionColumns);
         var afdeling = ColumnText(columns, DivisionColumns);
         var fallbackId = string.Join(" + N'|' + ", new[] { wilayah, afdeling, parcel, subparcel }
@@ -100,12 +102,16 @@ public partial class PersilReader
         }
         if (id != null)
         {
-            filters.Add($"{parcelId} = @id");
+            filters.Add(subparcel == "NULL"
+                ? $"{parcelId} = @id"
+                : $"({parcelId} = @id OR {subparcel} = @id)");
             command.Parameters.AddWithValue("@id", id.Trim());
         }
 
+        // Some company masters do not expose an activity flag.
+        var activeFilter = ActiveFilter(source, columns, activeOnly);
         var top = limit.HasValue ? $"TOP ({limit.Value}) " : "";
-        command.CommandText = $"SELECT {top}* FROM [dbo].[{source.Table}] WHERE {ActiveFilter(source, columns)}{string.Join(" AND ", filters)} ORDER BY {parcel}, {parcelId}";
+        command.CommandText = $"SELECT {top}* FROM [dbo].[{source.Table}] WHERE {activeFilter}{string.Join(" AND ", filters)} ORDER BY {(rnaKelapaMaster ? "[KodePersil]" : parcel)}, {parcelId}";
         await using var reader = await command.ExecuteReaderAsync();
         var rows = new List<T>();
         while (await reader.ReadAsync()) rows.Add(map(ReadAll(reader)));
@@ -129,8 +135,8 @@ public partial class PersilReader
         return Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
-    private static string ActiveFilter(Source source, HashSet<string> columns) =>
-        source.Komoditas == "KELAPA" && columns.Contains("NotActive") ? "[NotActive] = 0 AND " : "";
+    private static string ActiveFilter(Source source, HashSet<string> columns, bool activeOnly = false) =>
+        (activeOnly || source.Komoditas == "KELAPA") && columns.Contains("NotActive") ? "[NotActive] = 0 AND " : "";
 
     private static string FirstText(params string[] candidates)
     {
@@ -156,7 +162,7 @@ public partial class PersilReader
         return new Persil(source.Key, kode, parcel.Afdeling, parcel.Wilayah,
             Number(row.GetValueOrDefault("Latitude") ?? DBNull.Value),
             Number(row.GetValueOrDefault("Longitude") ?? DBNull.Value),
-            parcel.PersilId, kode, withDetail ? row : null);
+            parcel.PersilId, kode, withDetail ? row : null, KodeSubPersil: parcel.Subpersil);
     }
 
     public static QcPersil MapQcPersil(IReadOnlyDictionary<string, object?> values)
