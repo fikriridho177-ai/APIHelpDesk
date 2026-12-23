@@ -4,6 +4,14 @@ ALTER TABLE "MstHpt" ADD COLUMN IF NOT EXISTS "Form2Enabled" boolean NOT NULL DE
 ALTER TABLE "MstHpt" ADD COLUMN IF NOT EXISTS "ReportGroup" text NOT NULL DEFAULT 'LAINNYA';
 ALTER TABLE "MstHpt" ADD COLUMN IF NOT EXISTS "BusinessSeedVersion" integer NOT NULL DEFAULT 0;
 ALTER TABLE "MstHptParameter" ADD COLUMN IF NOT EXISTS "FormScope" text NOT NULL DEFAULT 'ALL';
+ALTER TABLE "MstHpt" ADD COLUMN IF NOT EXISTS "Code" varchar(30);
+ALTER TABLE "MstHptParameter" ADD COLUMN IF NOT EXISTS "Code" varchar(30);
+UPDATE "MstHpt" SET "Code" = 'HPT_' || "Id" WHERE "Code" IS NULL OR btrim("Code") = '';
+UPDATE "MstHptParameter" SET "Code" = 'PARAM_' || "Id" WHERE "Code" IS NULL OR btrim("Code") = '';
+ALTER TABLE "MstHpt" ALTER COLUMN "Code" SET NOT NULL;
+ALTER TABLE "MstHptParameter" ALTER COLUMN "Code" SET NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS "SnsJenis_Code_key" ON "MstHpt" ("Code");
+CREATE UNIQUE INDEX IF NOT EXISTS "UQ_MstHptParameter_Jenis_Code" ON "MstHptParameter" ("JenisId", "Code");
 -- Preserve a previously created rule master using the alternative business FK name.
 DO $$ BEGIN
  IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('"MstHptRule"') AND attname='HptId' AND NOT attisdropped)
