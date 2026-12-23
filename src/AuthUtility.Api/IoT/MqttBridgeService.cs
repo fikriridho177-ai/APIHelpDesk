@@ -399,6 +399,17 @@ public sealed class MqttBridgeService(
             return;
         }
 
+        if (LegacyLoggerDataStore.IsSensorTimeTooFarFuture(sensorTime, LegacyLoggerDataStore.NowWib()))
+        {
+            logger.LogWarning(
+                "Payload vendor {Topic} untuk logger {LoggerCode} ditolak: ts {TanggalSensor} lebih dari {Toleransi} jam di depan jam server.",
+                topic,
+                loggerCode,
+                sensorTime,
+                LegacyLoggerDataStore.FutureSensorToleranceHours);
+            return;
+        }
+
         var data = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
         if (root.TryGetProperty("data", out var dataElement) &&
             dataElement.ValueKind == JsonValueKind.Object)
@@ -585,6 +596,17 @@ public sealed class MqttBridgeService(
             logger.LogWarning(
                 "Telemetri {DeviceId} tanpa timestamp valid; data mentah tidak diteruskan ke logger {LoggerCode}.",
                 mqttDeviceId,
+                loggerCode);
+            return;
+        }
+
+        if (LegacyLoggerDataStore.IsSensorTimeTooFarFuture(sensorTime, LegacyLoggerDataStore.NowWib()))
+        {
+            logger.LogWarning(
+                "Telemetri {DeviceId} ditolak: ts {TanggalSensor} lebih dari {Toleransi} jam di depan jam server, data mentah tidak diteruskan ke logger {LoggerCode}.",
+                mqttDeviceId,
+                sensorTime,
+                LegacyLoggerDataStore.FutureSensorToleranceHours,
                 loggerCode);
             return;
         }

@@ -71,6 +71,20 @@ public class LegacyLoggerIngestController(
                 message = "Field ts harus berformat YYYY-MM-DD HH:MM:SS"
             });
 
+        if (LegacyLoggerDataStore.IsSensorTimeTooFarFuture(sensorTime, LegacyLoggerDataStore.NowWib()))
+        {
+            logger.LogWarning(
+                "Ingest legacy {LoggerCode} ditolak: ts {TanggalSensor} lebih dari {Toleransi} jam di depan jam server.",
+                loggerCode, sensorTime, LegacyLoggerDataStore.FutureSensorToleranceHours);
+
+            return BadRequest(new
+            {
+                status = "failed",
+                message = $"Field ts tidak boleh lebih dari {LegacyLoggerDataStore.FutureSensorToleranceHours} jam di atas waktu server. Periksa jam perangkat {loggerCode}.",
+                TanggalSensor = sensorTime.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture)
+            });
+        }
+
         try
         {
             var outcome = await store.SaveAsync(request, sensorTime, body, ct);

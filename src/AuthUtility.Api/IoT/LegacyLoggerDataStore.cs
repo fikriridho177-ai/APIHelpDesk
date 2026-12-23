@@ -278,6 +278,22 @@ public sealed class LegacyLoggerDataStore(
         return false;
     }
 
+    /// <summary>
+    /// Toleransi maju TanggalSensor terhadap jam server. Enam jam memberi ruang
+    /// selisih jam perangkat-server dan jeda antar pelaporan (terpanjang 15 menit)
+    /// tanpa pernah membuka jalur untuk cacat yang benar-benar terjadi: dua payload
+    /// AWLC-PKB-001 tertanggal 2035 (sembilan tahun maju) dan geser zona waktu
+    /// +12 jam pada 2026-12.
+    /// </summary>
+    public const int FutureSensorToleranceHours = 6;
+
+    /// <summary>Jam dinding WIB, searah dengan cara TanggalSensor disimpan.</summary>
+    public static DateTime NowWib() =>
+        DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(7)).DateTime;
+
+    public static bool IsSensorTimeTooFarFuture(DateTime sensorTimeWib, DateTime nowWib) =>
+        sensorTimeWib > nowWib.AddHours(FutureSensorToleranceHours);
+
     private static async Task<(int LoggerId, string LoggerCode)?> FindActiveLogger(
         DbConnection connection,
         string loggerCode,

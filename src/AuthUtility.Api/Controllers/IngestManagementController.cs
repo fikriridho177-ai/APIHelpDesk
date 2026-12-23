@@ -73,6 +73,12 @@ public class IngestManagementController(
                     if (!LegacyLoggerDataStore.TryParseSensorTime(request.Ts, out var sensorTime))
                         return false;
 
+                    // Dead-letter lama boleh diputar ulang walau tertinggal, tetapi tidak
+                    // boleh menulis TanggalSensor yang masih di depan jam server.
+                    if (LegacyLoggerDataStore.IsSensorTimeTooFarFuture(
+                            sensorTime, LegacyLoggerDataStore.NowWib()))
+                        return false;
+
                     using var scope = HttpContext.RequestServices
                         .GetRequiredService<IServiceScopeFactory>()
                         .CreateScope();
