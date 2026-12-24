@@ -146,7 +146,7 @@ public class IotDiagnosticController(
                         COUNT(DISTINCT H.""RawID"") AS ""JumlahPaket"",
                         COUNT(D.""RawDtlID"") AS ""JumlahBaris"",
                         COUNT(DISTINCT H.""LoggerID"") AS ""LoggerAktif"",
-                        MAX(H.""ReceivedAt"") AS ""TerakhirDiterima""
+                        date_trunc('second', MAX(H.""ReceivedAt"")) AS ""TerakhirDiterima""
                     FROM ""TrnLoggerRawHdr"" H
                     LEFT JOIN ""TrnLoggerRawDtl"" D ON D.""RawID"" = H.""RawID""
                     WHERE H.""TanggalSensor"" >= now() - INTERVAL '7 days'
