@@ -16,7 +16,8 @@ public sealed class IotMqttSinkOptions
 public sealed class MqttTopicSinkService(
     IOptions<IotMqttOptions> mqttOptions,
     IOptions<IotMqttSinkOptions> sinkOptions,
-    ILogger<MqttTopicSinkService> logger
+    ILogger<MqttTopicSinkService> logger,
+    IotWorkerHeartbeatRegistry heartbeat
 ) : BackgroundService
 {
     private readonly IotMqttOptions _mqtt = mqttOptions.Value;
@@ -33,9 +34,20 @@ public sealed class MqttTopicSinkService(
 
         if (!_sink.Enabled || !_mqtt.Enabled || topics.Length == 0)
         {
+            heartbeat.Register(
+                IotWorkerHeartbeatRegistry.MqttTopicSinkKey,
+                "Langganan topik MQTT",
+                false,
+                topics.Length > 0 ? string.Join(", ", topics) : null);
             logger.LogInformation("MQTT topic sink nonaktif.");
             return;
         }
+
+        heartbeat.Register(
+            IotWorkerHeartbeatRegistry.MqttTopicSinkKey,
+            "Langganan topik MQTT",
+            true,
+            string.Join(", ", topics));
 
         var factory = new MqttFactory();
         _client = factory.CreateMqttClient();
@@ -43,6 +55,10 @@ public sealed class MqttTopicSinkService(
         _client.DisconnectedAsync += context =>
         {
             logger.LogWarning("MQTT topic sink terputus: {Reason}", context.Reason);
+            heartbeat.SetConnected(
+                IotWorkerHeartbeatRegistry.MqttTopicSinkKey,
+                false,
+                context.Reason.ToString());
             return Task.CompletedTask;
         };
 
@@ -78,11 +94,16 @@ public sealed class MqttTopicSinkService(
                     logger.LogWarning(
                         "MQTT topic sink ditolak broker untuk filter: {Rejected}.",
                         string.Join(", ", rejected));
+                    heartbeat.SetConnected(
+                        IotWorkerHeartbeatRegistry.MqttTopicSinkKey,
+                        false,
+                        $"Filter ditolak broker: {string.Join(", ", rejected)}");
                     await _client.DisconnectAsync();
                     await DelayAsync(TimeSpan.FromSeconds(5), stoppingToken);
                     continue;
                 }
 
+                heartbeat.SetConnected(IotWorkerHeartbeatRegistry.MqttTopicSinkKey, true);
                 logger.LogInformation(
                     "MQTT topic sink terhubung ke {Broker} dan berlangganan {Topics} tanpa menyimpan payload.",
                     _mqtt.BrokerUrl,
@@ -95,6 +116,10 @@ public sealed class MqttTopicSinkService(
             catch (Exception ex)
             {
                 logger.LogWarning(ex, "MQTT topic sink gagal terhubung ke {Broker}; mencoba lagi.", _mqtt.BrokerUrl);
+                heartbeat.SetConnected(
+                    IotWorkerHeartbeatRegistry.MqttTopicSinkKey,
+                    false,
+                    ex.Message);
             }
 
             await DelayAsync(TimeSpan.FromSeconds(5), stoppingToken);
@@ -105,6 +130,8 @@ public sealed class MqttTopicSinkService(
             try { await _client.DisconnectAsync(); }
             catch (Exception ex) { logger.LogDebug(ex, "MQTT sink disconnect saat shutdown gagal."); }
         }
+
+        heartbeat.SetConnected(IotWorkerHeartbeatRegistry.MqttTopicSinkKey, false);
     }
 
     private MqttClientOptions BuildClientOptions()

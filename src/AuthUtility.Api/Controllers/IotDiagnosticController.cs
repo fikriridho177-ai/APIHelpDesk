@@ -1,5 +1,6 @@
 using System.Data;
 using System.Data.Common;
+using System.Diagnostics;
 using System.Globalization;
 using AuthUtility.Application.Interfaces;
 using AuthUtility.Api.IoT;
@@ -21,6 +22,8 @@ public class IotDiagnosticController(
     IOptions<IotMqttOptions> mqttOptions,
     IOptions<IotWebhookOptions> webhookOptions,
     MqttBridgeService mqttBridge,
+    IotWorkerHeartbeatRegistry workerHeartbeat,
+    IngestDeadLetterQueue deadLetter,
     IPermissionService permissions,
     ILogger<IotDiagnosticController> logger
 ) : ControllerBase
@@ -39,6 +42,44 @@ public class IotDiagnosticController(
             if (await permissions.HasPermissionAsync(User, code, MenuPermission.Read)) return true;
         }
         return await permissions.IsSuperAdminAsync(User);
+    }
+
+    // GET api/iot/diagnostic/worker
+    // Ringkasan heartbeat proses latar IoT (jembatan MQTT, langganan topik,
+    // sweep status, retensi telemetri) untuk panel Worker & Heartbeat.
+    [HttpGet("worker")]
+    public async Task<IActionResult> GetWorkerHeartbeat()
+    {
+        if (!await HasAccess()) return Forbid();
+
+        var now = DateTimeOffset.UtcNow;
+        var workers = workerHeartbeat.Snapshot();
+
+        DateTimeOffset? startedAt = null;
+        long? uptimeSeconds = null;
+        try
+        {
+            startedAt = new DateTimeOffset(Process.GetCurrentProcess().StartTime.ToUniversalTime());
+            uptimeSeconds = Math.Max(0L, (long)(now - startedAt.Value).TotalSeconds);
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "Waktu mulai proses API tidak dapat dibaca.");
+        }
+
+        return Ok(new
+        {
+            serverTime = now,
+            startedAt,
+            uptimeSeconds,
+            state = IotWorkerHeartbeatRegistry.OverallState(workers),
+            workers,
+            deadLetter = new
+            {
+                written = deadLetter.TotalWritten,
+                dropped = deadLetter.TotalDropped,
+            },
+        });
     }
 
     // GET api/iot/diagnostic/mqtt-bridge

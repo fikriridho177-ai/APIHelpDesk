@@ -56,7 +56,8 @@ public sealed class MqttBridgeService(
     IServiceScopeFactory scopeFactory,
     IOptions<IotMqttOptions> options,
     ILogger<MqttBridgeService> logger,
-    IngestDeadLetterQueue deadLetter
+    IngestDeadLetterQueue deadLetter,
+    IotWorkerHeartbeatRegistry heartbeat
 ) : BackgroundService, IIotMqttPublisher
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -108,6 +109,10 @@ public sealed class MqttBridgeService(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        heartbeat.Register(
+            IotWorkerHeartbeatRegistry.MqttBridgeKey,
+            "Jembatan MQTT",
+            _options.Enabled);
         deadLetter.Start();
 
         if (!_options.Enabled)
@@ -124,6 +129,10 @@ public sealed class MqttBridgeService(
         _client.DisconnectedAsync += context =>
         {
             logger.LogWarning("MQTT bridge terputus: {Reason}", context.Reason);
+            heartbeat.SetConnected(
+                IotWorkerHeartbeatRegistry.MqttBridgeKey,
+                false,
+                context.Reason.ToString());
             return Task.CompletedTask;
         };
 
@@ -154,6 +163,7 @@ public sealed class MqttBridgeService(
 
                 var subscribe = subscribeBuilder.Build();
                 await _client.SubscribeAsync(subscribe, stoppingToken);
+                heartbeat.SetConnected(IotWorkerHeartbeatRegistry.MqttBridgeKey, true);
 
                 var vendorInfo = _options.VendorTopics.Count > 0
                     ? $" dan {_options.VendorTopics.Count} topik vendor"
@@ -171,6 +181,10 @@ public sealed class MqttBridgeService(
             catch (Exception ex)
             {
                 logger.LogWarning(ex, "MQTT bridge gagal terhubung ke {Broker}; mencoba lagi.", _options.BrokerUrl);
+                heartbeat.SetConnected(
+                    IotWorkerHeartbeatRegistry.MqttBridgeKey,
+                    false,
+                    ex.Message);
             }
 
             await DelayAsync(TimeSpan.FromSeconds(5), stoppingToken);
@@ -181,6 +195,8 @@ public sealed class MqttBridgeService(
             try { await _client.DisconnectAsync(); }
             catch (Exception ex) { logger.LogDebug(ex, "MQTT disconnect saat shutdown gagal."); }
         }
+
+        heartbeat.SetConnected(IotWorkerHeartbeatRegistry.MqttBridgeKey, false);
     }
 
     public async Task<bool> PublishOtaCommandAsync(

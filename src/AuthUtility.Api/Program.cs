@@ -145,6 +145,7 @@ builder.Services.Configure<IotMqttOptions>(options =>
         }
     }
 });
+builder.Services.AddSingleton<IotWorkerHeartbeatRegistry>();
 builder.Services.AddSingleton<MqttBridgeService>();
 builder.Services.AddSingleton<IIotMqttPublisher>(sp => sp.GetRequiredService<MqttBridgeService>());
 builder.Services.AddHostedService(sp => sp.GetRequiredService<MqttBridgeService>());

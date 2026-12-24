@@ -22,11 +22,17 @@ public sealed class IotDeviceStatusSweepOptions
 public sealed class IotDeviceStatusSweepService(
     IServiceScopeFactory scopeFactory,
     IOptions<IotDeviceStatusSweepOptions> options,
-    ILogger<IotDeviceStatusSweepService> logger) : BackgroundService
+    ILogger<IotDeviceStatusSweepService> logger,
+    IotWorkerHeartbeatRegistry heartbeat) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var interval = TimeSpan.FromSeconds(Math.Clamp(options.Value.IntervalSeconds, 10, 3600));
+        var retryInterval = TimeSpan.FromSeconds(Math.Min(60, interval.TotalSeconds));
+        heartbeat.Register(
+            IotWorkerHeartbeatRegistry.DeviceStatusSweepKey,
+            "Penyegaran status perangkat",
+            true);
         logger.LogInformation(
             "Sweep status perangkat IoT aktif setiap {Interval}s (stale {Stale}s, offline {Offline}s).",
             interval.TotalSeconds,
@@ -35,9 +41,15 @@ public sealed class IotDeviceStatusSweepService(
 
         while (!stoppingToken.IsCancellationRequested)
         {
+            var delay = interval;
+            heartbeat.CycleStarted(IotWorkerHeartbeatRegistry.DeviceStatusSweepKey);
             try
             {
-                await SweepAsync(stoppingToken);
+                var changed = await SweepAsync(stoppingToken);
+                heartbeat.CycleSucceeded(
+                    IotWorkerHeartbeatRegistry.DeviceStatusSweepKey,
+                    changed > 0 ? $"{changed} status diperbarui" : "Tidak ada perubahan",
+                    interval);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -45,12 +57,17 @@ public sealed class IotDeviceStatusSweepService(
             }
             catch (Exception ex)
             {
+                delay = retryInterval;
                 logger.LogWarning(ex, "Penyegaran status perangkat IoT gagal.");
+                heartbeat.CycleFailed(
+                    IotWorkerHeartbeatRegistry.DeviceStatusSweepKey,
+                    ex.Message,
+                    delay);
             }
 
             try
             {
-                await Task.Delay(interval, stoppingToken);
+                await Task.Delay(delay, stoppingToken);
             }
             catch (OperationCanceledException)
             {
@@ -59,7 +76,7 @@ public sealed class IotDeviceStatusSweepService(
         }
     }
 
-    private async Task SweepAsync(CancellationToken cancellationToken)
+    private async Task<int> SweepAsync(CancellationToken cancellationToken)
     {
         var staleAfter = TimeSpan.FromSeconds(Math.Clamp(options.Value.StaleAfterSeconds, 60, 86400));
         var offlineAfter = TimeSpan.FromSeconds(Math.Clamp(options.Value.OfflineAfterSeconds, (int)staleAfter.TotalSeconds, 604800));
@@ -85,10 +102,11 @@ public sealed class IotDeviceStatusSweepService(
         }
 
         if (changed == 0)
-            return;
+            return 0;
 
         await db.SaveChangesAsync(cancellationToken);
         logger.LogInformation("Status {Count} perangkat IoT disegarkan berdasarkan heartbeat terakhir.", changed);
+        return changed;
     }
 
     /// <summary>

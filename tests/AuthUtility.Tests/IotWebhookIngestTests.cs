@@ -43,7 +43,8 @@ public sealed class IotWebhookIngestTests
             provider.GetRequiredService<IServiceScopeFactory>(),
             Options.Create(new IotMqttOptions()),
             NullLogger<MqttBridgeService>.Instance,
-            new IngestDeadLetterQueue(NullLogger<IngestDeadLetterQueue>.Instance));
+            new IngestDeadLetterQueue(NullLogger<IngestDeadLetterQueue>.Instance),
+            new IotWorkerHeartbeatRegistry());
 
         var stored = await bridge.IngestExternalMessageAsync(
             "rsup/wad/devices/AWLCR-002/telemetry",

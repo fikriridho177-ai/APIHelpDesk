@@ -20,7 +20,8 @@ public sealed class IotTelemetryRetentionOptions
 public sealed class IotTelemetryRetentionService(
     IServiceScopeFactory scopeFactory,
     IOptions<IotTelemetryRetentionOptions> options,
-    ILogger<IotTelemetryRetentionService> logger) : BackgroundService
+    ILogger<IotTelemetryRetentionService> logger,
+    IotWorkerHeartbeatRegistry heartbeat) : BackgroundService
 {
     public const string TelemetryKind = "mqtt-telemetry";
 
@@ -28,6 +29,11 @@ public sealed class IotTelemetryRetentionService(
     {
         var retention = TimeSpan.FromHours(Math.Clamp(options.Value.RetentionHours, 1, 720));
         var interval = TimeSpan.FromMinutes(Math.Clamp(options.Value.IntervalMinutes, 1, 1440));
+        var retryInterval = TimeSpan.FromSeconds(Math.Min(60, interval.TotalSeconds));
+        heartbeat.Register(
+            IotWorkerHeartbeatRegistry.TelemetryRetentionKey,
+            "Retensi riwayat telemetri",
+            true);
         logger.LogInformation(
             "Retensi riwayat telemetri MQTT aktif: {Hours} jam, pembersihan tiap {Minutes} menit.",
             retention.TotalHours,
@@ -35,9 +41,15 @@ public sealed class IotTelemetryRetentionService(
 
         while (!stoppingToken.IsCancellationRequested)
         {
+            var delay = interval;
+            heartbeat.CycleStarted(IotWorkerHeartbeatRegistry.TelemetryRetentionKey);
             try
             {
-                await PruneAsync(retention, stoppingToken);
+                var deleted = await PruneAsync(retention, stoppingToken);
+                heartbeat.CycleSucceeded(
+                    IotWorkerHeartbeatRegistry.TelemetryRetentionKey,
+                    deleted > 0 ? $"{deleted} baris dihapus" : "Tidak ada baris dihapus",
+                    interval);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -45,12 +57,17 @@ public sealed class IotTelemetryRetentionService(
             }
             catch (Exception ex)
             {
+                delay = retryInterval;
                 logger.LogWarning(ex, "Pembersihan riwayat telemetri MQTT gagal.");
+                heartbeat.CycleFailed(
+                    IotWorkerHeartbeatRegistry.TelemetryRetentionKey,
+                    ex.Message,
+                    delay);
             }
 
             try
             {
-                await Task.Delay(interval, stoppingToken);
+                await Task.Delay(delay, stoppingToken);
             }
             catch (OperationCanceledException)
             {
@@ -59,7 +76,7 @@ public sealed class IotTelemetryRetentionService(
         }
     }
 
-    private async Task PruneAsync(TimeSpan retention, CancellationToken cancellationToken)
+    private async Task<int> PruneAsync(TimeSpan retention, CancellationToken cancellationToken)
     {
         using var scope = scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -73,5 +90,7 @@ public sealed class IotTelemetryRetentionService(
                 "Menghapus {Count} riwayat telemetri MQTT lebih dari {Hours} jam.",
                 deleted,
                 retention.TotalHours);
+
+        return deleted;
     }
 }
