@@ -110,14 +110,20 @@ public class IotDiagnosticController(
             legacyLoggerMapCount = options.LegacyLoggerMap.Count,
             vendorTopics = options.VendorTopics,
             vendorTopicCount = options.VendorTopics.Count,
+            // Peta kosong bukan kerusakan: perangkat mengirim telemetri lewat HTTP, jadi
+            // jalur MQTT -> tabel raw hanya cadangan. Dulu pesan ini menyebut MyKTTATest
+            // (SQL Server) padahal penerusannya menulis ke TrnLoggerRawHdr di PostgreSQL.
             message = options.LegacyLoggerMap.Count == 0
-                ? "WARNING: LegacyLoggerMap kosong. Data device tidak akan diteruskan ke MyKTTATest."
-                : $"OK: {options.LegacyLoggerMap.Count} device mapped ke logger."
+                ? "Penerusan telemetri lewat kanal MQTT belum dipetakan; perangkat mengirim data melalui HTTP sehingga tidak ada bacaan yang hilang."
+                : $"{options.LegacyLoggerMap.Count} perangkat dipetakan ke logger untuk penerusan telemetri lewat kanal MQTT."
         });
     }
 
     // GET api/iot/diagnostic/data-ingestion
-    // Cek apakah data benar-benar masuk ke MyKTTATest (7 hari terakhir)
+    // Cek apakah data benar-benar masuk ke tabel raw PostgreSQL (7 hari terakhir).
+    // Dulu dibatasi 5 kode parameter sehingga stasiun LPA/AWQ tidak terlihat sama
+    // sekali walaupun logger-nya online, dan angka "data mentah 7 hari" di halaman
+    // Integrasi tampak bertentangan dengan status kirim.
     [HttpGet("data-ingestion")]
     public async Task<IActionResult> GetDataIngestionStats()
     {
@@ -143,7 +149,6 @@ public class IotDiagnosticController(
                 INNER JOIN ""MstSensor"" S ON S.""SensorID"" = P.""SensorID""
                 INNER JOIN ""MstLogger"" L ON L.""LoggerID"" = S.""LoggerID""
                 WHERE H.""TanggalSensor"" >= now() - INTERVAL '7 days'
-                  AND UPPER(P.""ParameterCode"") IN ('TMAK_DISTANCE', 'TEMPERATURE', 'HUMIDITY', 'RAIN_TIP', 'SOIL_MOISTURE')
                 GROUP BY L.""LoggerCode"", P.""ParameterCode""
                 ORDER BY L.""LoggerCode"", P.""ParameterCode"";
             ";
@@ -171,14 +176,14 @@ public class IotDiagnosticController(
                 totalRecords,
                 stats,
                 message = stats.Count == 0
-                    ? "Tidak ada data raw di MyKTTATest. Cek LegacyLoggerMap dan MQTT Bridge."
-                    : $"Ada {stats.Count} parameter dengan data raw."
+                    ? "Belum ada data mentah yang tercatat dalam 7 hari terakhir."
+                    : $"Ada {stats.Count} kombinasi logger dan parameter dengan data mentah."
             });
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Gagal membaca statistik data ingestion");
-            return StatusCode(503, new { message = "Gagal mengakses database MyKTTATest." });
+            return StatusCode(503, new { message = "Gagal membaca statistik dari basis data." });
         }
     }
 
@@ -252,7 +257,7 @@ public class IotDiagnosticController(
         catch (Exception ex)
         {
             logger.LogError(ex, "Gagal membaca parameter check");
-            return StatusCode(503, new { message = "Gagal mengakses database MyKTTATest." });
+            return StatusCode(503, new { message = "Gagal membaca statistik dari basis data." });
         }
     }
 
@@ -329,7 +334,7 @@ public class IotDiagnosticController(
         catch (Exception ex)
         {
             logger.LogError(ex, "Gagal membaca calibration check");
-            return StatusCode(503, new { message = "Gagal mengakses database MyKTTATest." });
+            return StatusCode(503, new { message = "Gagal membaca statistik dari basis data." });
         }
     }
 

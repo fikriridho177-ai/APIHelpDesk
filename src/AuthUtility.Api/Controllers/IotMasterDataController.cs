@@ -123,7 +123,7 @@ public class IotMasterDataController(
             logger.LogError(error, "Gagal membaca master data perangkat IoT");
             return StatusCode(StatusCodes.Status503ServiceUnavailable, new
             {
-                message = "Gagal membaca master data perangkat di database MyKTTATest."
+                message = "Gagal membaca master data perangkat dari basis data."
             });
         }
     }

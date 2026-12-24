@@ -648,5 +648,5 @@ public class WadCalibrationController(
 
     private ObjectResult ServiceUnavailable() =>
         StatusCode(StatusCodes.Status503ServiceUnavailable,
-            new { message = "Gagal mengakses kalibrasi di database MyKTTATest. Coba lagi beberapa saat." });
+            new { message = "Gagal membaca data kalibrasi dari basis data. Coba lagi beberapa saat." });
 }

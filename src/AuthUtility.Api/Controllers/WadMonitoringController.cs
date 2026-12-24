@@ -128,7 +128,7 @@ public class WadMonitoringController(
         {
             logger.LogError(error, "Gagal membaca view monitoring WAD dari MyKTTATest");
             return StatusCode(StatusCodes.Status503ServiceUnavailable,
-                new { message = "Gagal membaca data monitoring dari database MyKTTATest. Coba lagi beberapa saat." });
+                new { message = "Gagal membaca data monitoring dari basis data. Coba lagi beberapa saat." });
         }
     }
 
