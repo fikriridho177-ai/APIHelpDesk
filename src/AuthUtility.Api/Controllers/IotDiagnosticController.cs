@@ -216,32 +216,30 @@ public class IotDiagnosticController(
                 ORDER BY L.""LoggerCode"", P.""ParameterCode"";
             ";
 
-            var parameters = new List<object>();
+            var parameters = new List<ParameterProbe>();
             await using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
-                parameters.Add(new
-                {
-                    loggerId = reader.GetInt32(0),
-                    loggerCode = reader.GetString(1),
-                    namaLogger = reader.IsDBNull(2) ? null : reader.GetString(2),
-                    sensorId = reader.IsDBNull(3) ? (int?)null : reader.GetInt32(3),
-                    sensorCode = reader.IsDBNull(4) ? null : reader.GetString(4),
-                    sensorParameterId = reader.IsDBNull(5) ? (int?)null : reader.GetInt32(5),
-                    parameterCode = reader.IsDBNull(6) ? null : reader.GetString(6),
-                    namaParameter = reader.IsDBNull(7) ? null : reader.GetString(7),
-                    satuan = reader.IsDBNull(8) ? null : reader.GetString(8),
-                    aktif = reader.IsDBNull(9) ? (bool?)null : reader.GetBoolean(9),
-                });
+                parameters.Add(new ParameterProbe(
+                    LoggerId: reader.GetInt32(0),
+                    LoggerCode: reader.GetString(1),
+                    NamaLogger: reader.IsDBNull(2) ? null : reader.GetString(2),
+                    SensorId: reader.IsDBNull(3) ? null : reader.GetInt32(3),
+                    SensorCode: reader.IsDBNull(4) ? null : reader.GetString(4),
+                    SensorParameterId: reader.IsDBNull(5) ? null : reader.GetInt32(5),
+                    ParameterCode: reader.IsDBNull(6) ? null : reader.GetString(6),
+                    NamaParameter: reader.IsDBNull(7) ? null : reader.GetString(7),
+                    Satuan: reader.IsDBNull(8) ? null : reader.GetString(8),
+                    Aktif: reader.IsDBNull(9) ? null : reader.GetBoolean(9)));
             }
 
-            var loggersWithTemp = parameters.Count(p => (string)typeof(object).GetProperty("parameterCode")?.GetValue(p) == "TEMPERATURE");
-            var loggersWithHum = parameters.Count(p => (string)typeof(object).GetProperty("parameterCode")?.GetValue(p) == "HUMIDITY");
-            var loggersWithoutTempHum = parameters.Count(p => (string)typeof(object).GetProperty("parameterCode")?.GetValue(p) == null);
+            var loggersWithTemp = parameters.Count(p => p.ParameterCode == "TEMPERATURE");
+            var loggersWithHum = parameters.Count(p => p.ParameterCode == "HUMIDITY");
+            var loggersWithoutTempHum = parameters.Count(p => p.ParameterCode == null);
 
             return Ok(new
             {
-                totalLoggers = parameters.Select(p => (string)typeof(object).GetProperty("loggerCode")?.GetValue(p)).Distinct().Count(),
+                totalLoggers = parameters.Select(p => p.LoggerCode).Distinct().Count(),
                 loggersWithTemperature = loggersWithTemp,
                 loggersWithHumidity = loggersWithHum,
                 loggersMissingParameters = loggersWithoutTempHum,
@@ -298,30 +296,28 @@ public class IotDiagnosticController(
                 ORDER BY L.""LoggerCode"", P.""ParameterCode"", K.""BerlakuMulai"" DESC;
             ";
 
-            var calibrations = new List<object>();
+            var calibrations = new List<CalibrationProbe>();
             await using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
-                calibrations.Add(new
-                {
-                    loggerCode = reader.GetString(0),
-                    parameterCode = reader.GetString(1),
-                    kalibrasiId = reader.IsDBNull(2) ? (long?)null : reader.GetInt64(2),
-                    versi = reader.IsDBNull(3) ? (int?)null : reader.GetInt32(3),
-                    berlakuMulai = reader.IsDBNull(4) ? (DateTime?)null : reader.GetDateTime(4),
-                    berlakuSampai = reader.IsDBNull(5) ? (DateTime?)null : reader.GetDateTime(5),
-                    aktif = reader.IsDBNull(6) ? (bool?)null : reader.GetBoolean(6),
-                    nilaiNama = reader.IsDBNull(7) ? null : reader.GetString(7),
-                    nilaiParameter = reader.IsDBNull(8) ? (decimal?)null : reader.GetDecimal(8),
-                });
+                calibrations.Add(new CalibrationProbe(
+                    LoggerCode: reader.GetString(0),
+                    ParameterCode: reader.GetString(1),
+                    KalibrasiId: reader.IsDBNull(2) ? null : reader.GetInt64(2),
+                    Versi: reader.IsDBNull(3) ? null : reader.GetInt32(3),
+                    BerlakuMulai: reader.IsDBNull(4) ? null : reader.GetDateTime(4),
+                    BerlakuSampai: reader.IsDBNull(5) ? null : reader.GetDateTime(5),
+                    Aktif: reader.IsDBNull(6) ? null : reader.GetBoolean(6),
+                    NilaiNama: reader.IsDBNull(7) ? null : reader.GetString(7),
+                    NilaiParameter: reader.IsDBNull(8) ? null : reader.GetDecimal(8)));
             }
 
-            var withCalibration = calibrations.Count(c => (long?)typeof(object).GetProperty("kalibrasiId")?.GetValue(c) != null);
-            var withoutCalibration = calibrations.Count(c => (long?)typeof(object).GetProperty("kalibrasiId")?.GetValue(c) == null);
+            var withCalibration = calibrations.Count(c => c.KalibrasiId != null);
+            var withoutCalibration = calibrations.Count(c => c.KalibrasiId == null);
 
             return Ok(new
             {
-                totalParameters = calibrations.Select(c => new { logger = (string)typeof(object).GetProperty("loggerCode")?.GetValue(c), param = (string)typeof(object).GetProperty("parameterCode")?.GetValue(c) }).Distinct().Count(),
+                totalParameters = calibrations.Select(c => (c.LoggerCode, c.ParameterCode)).Distinct().Count(),
                 withCalibration,
                 withoutCalibration,
                 calibrations,
@@ -336,4 +332,27 @@ public class IotDiagnosticController(
             return StatusCode(503, new { message = "Gagal mengakses database MyKTTATest." });
         }
     }
+
+    private sealed record ParameterProbe(
+        int LoggerId,
+        string LoggerCode,
+        string? NamaLogger,
+        int? SensorId,
+        string? SensorCode,
+        int? SensorParameterId,
+        string? ParameterCode,
+        string? NamaParameter,
+        string? Satuan,
+        bool? Aktif);
+
+    private sealed record CalibrationProbe(
+        string LoggerCode,
+        string ParameterCode,
+        long? KalibrasiId,
+        int? Versi,
+        DateTime? BerlakuMulai,
+        DateTime? BerlakuSampai,
+        bool? Aktif,
+        string? NilaiNama,
+        decimal? NilaiParameter);
 }
