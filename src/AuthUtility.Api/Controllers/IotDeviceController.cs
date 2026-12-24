@@ -302,6 +302,7 @@ public class IotDeviceController(
 
     // =====================================================
     // GET /api/iot/devices/3/history/report?period=day|week|month|year&anchorDate=yyyy-MM-dd&session=all|pagi|sore
+    // GET /api/iot/devices/3/history/report?period=day&bucket=hour|30min|5min
     // Tabel + grafik laporan: bucket kalender WIB, sesi Pagi 00.00-11.59 dan Sore 12.00-23.59.
     // =====================================================
     [HttpGet("{loggerId:int}/history/report")]
@@ -309,13 +310,22 @@ public class IotDeviceController(
         int loggerId,
         [FromQuery] string? period = null,
         [FromQuery] string? anchorDate = null,
-        [FromQuery] string? session = null)
+        [FromQuery] string? session = null,
+        [FromQuery] string? bucket = null)
     {
         if (!IotHistoryReportPeriod.TryCreate(period ?? "day", out var reportPeriod))
         {
             return BadRequest(new
             {
                 message = "period harus day, week, month, atau year."
+            });
+        }
+
+        if (!IotHistoryReportPeriod.TryParseBucket(bucket, out var bucketUnit))
+        {
+            return BadRequest(new
+            {
+                message = "bucket harus hour, 30min, atau 5min."
             });
         }
 
@@ -352,7 +362,7 @@ public class IotDeviceController(
         if (loggerId <= 0)
             return BadRequest(new { message = "loggerId tidak valid." });
 
-        var window = reportPeriod.Resolve(anchor);
+        var window = reportPeriod.Resolve(anchor, bucketUnit);
 
         try
         {
@@ -361,12 +371,11 @@ public class IotDeviceController(
                 await connection.OpenAsync(HttpContext.RequestAborted);
 
             await using var command = connection.CreateCommand();
-            command.CommandText = IotHistoryReport.Sql();
+            command.CommandText = IotHistoryReport.Sql(window.BucketUnit);
             command.CommandTimeout = 120;
             AddParam(command, "@loggerId", loggerId, DbType.Int32);
             AddParam(command, "@from", IotHistoryPivot.ToWibInstant(window.FromWib), DbType.DateTime);
             AddParam(command, "@to", IotHistoryPivot.ToWibInstant(window.ToWib), DbType.DateTime);
-            AddParam(command, "@unit", window.BucketUnit, DbType.String);
             AddParam(command, "@session", sessionCode, DbType.String);
 
             await using var reader = await command.ExecuteReaderAsync(HttpContext.RequestAborted);

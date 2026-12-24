@@ -32,10 +32,25 @@ public sealed class IotHistoryReportPeriod
     }
 
     /// <summary>
+    /// Interval pengambilan untuk periode harian. Logger mengirim tiap beberapa menit, jadi
+    /// operator perlu melihat lebih halus dari satu jam. Periode mingguan/bulanan/tahunan
+    /// tetap memakai bucket kalendernya masing-masing.
+    /// </summary>
+    public static bool TryParseBucket(string? value, out string bucket)
+    {
+        bucket = string.IsNullOrWhiteSpace(value)
+            ? "hour"
+            : value.Trim().ToLowerInvariant();
+        return bucket is "hour" or "30min" or "5min";
+    }
+
+    public string WithBucket(string bucket) => Code == "day" ? bucket : BucketUnit;
+
+    /// <summary>
     /// Periode laporan mengikuti kalender WIB: harian = tanggal terpilih, mingguan =
     /// Senin&ndash;Minggu, bulanan = tanggal 1 sampai akhir bulan, tahunan = Januari&ndash;Desember.
     /// </summary>
-    public IotHistoryReportWindow Resolve(DateOnly anchorDate)
+    public IotHistoryReportWindow Resolve(DateOnly anchorDate, string? bucket = null)
     {
         DateOnly fromDate;
         DateOnly toDate;
@@ -66,7 +81,7 @@ public sealed class IotHistoryReportPeriod
 
         return new IotHistoryReportWindow(
             Code,
-            BucketUnit,
+            bucket is null ? BucketUnit : WithBucket(bucket),
             anchorDate,
             fromDate,
             toDate);
@@ -134,7 +149,25 @@ public static class IotHistoryReport
     /// Nilai dibaca dari view kalibrasi (StatusKalibrasi = OK), revisi duplikat diambil
     /// yang terbaru, lalu dikelompokkan per bucket kalender WIB dan sesi Pagi/Sore.
     /// </summary>
-    public static string Sql() => """
+    /// <summary>
+    /// Ekspresi bucket dari daftar putih interval. Nilainya nie diisi langsung ke SQL supaya
+    /// pemotongan 5/30 menit tetap waktu dinding WIB (LocalTs) dan tidak ikut zona koneksi.
+    /// </summary>
+    private static string BucketExpression(string bucketUnit) => bucketUnit switch
+    {
+        "hour" => """date_trunc('hour', R."LocalTs")""",
+        "30min" => """date_trunc('hour', R."LocalTs") + make_interval(mins => ((EXTRACT(MINUTE FROM R."LocalTs")::int / 30) * 30))""",
+        "5min" => """date_trunc('hour', R."LocalTs") + make_interval(mins => ((EXTRACT(MINUTE FROM R."LocalTs")::int / 5) * 5))""",
+        "day" => """date_trunc('day', R."LocalTs")""",
+        "month" => """date_trunc('month', R."LocalTs")""",
+        _ => throw new InvalidOperationException(
+            $"Bucket laporan IoT tidak didukung: {bucketUnit}")
+    };
+
+    public static string Sql(string bucketUnit)
+    {
+        var bucket = BucketExpression(bucketUnit);
+        return $"""
         WITH Ranked AS (
             SELECT
                 H."TanggalSensor" AT TIME ZONE 'Asia/Jakarta' AS "LocalTs",
@@ -164,7 +197,7 @@ public static class IotHistoryReport
                 R."SensorParameterID",
                 R."NilaiKalibrasi",
                 R."Satuan",
-                date_trunc(@unit, R."LocalTs") AS "Bucket",
+                {bucket} AS "Bucket",
                 CASE
                     WHEN EXTRACT(HOUR FROM R."LocalTs") < 12 THEN 'pagi'
                     ELSE 'sore'
@@ -197,6 +230,7 @@ public static class IotHistoryReport
         GROUP BY F."Bucket", F."Session", F."SensorParameterID"
         ORDER BY F."Bucket", F."Session", F."SensorParameterID";
         """;
+    }
 
     public static async Task<IotHistoryReportResult> Read(
         DbDataReader reader,
