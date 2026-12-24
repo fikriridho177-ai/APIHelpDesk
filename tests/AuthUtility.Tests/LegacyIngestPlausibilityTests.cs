@@ -6,12 +6,13 @@ public sealed class LegacyIngestPlausibilityTests
 {
     [Theory]
     [InlineData("21.7")]
-    [InlineData("80.0")]
+    [InlineData("79.8")]
     [InlineData("106.5")]
     public void Tmak_distance_sah_diterima(string nilai)
     {
-        Assert.Null(LegacyLoggerDataStore.ViolationOfPlausibleRange(
-            "TMAK_DISTANCE", decimal.Parse(nilai, System.Globalization.CultureInfo.InvariantCulture)));
+        var value = decimal.Parse(nilai, System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Null(LegacyLoggerDataStore.ViolationOfPlausibleRange("TMAK_DISTANCE", value));
+        Assert.Null(LegacyLoggerDataStore.StuckEchoOf("TMAK_DISTANCE", value));
     }
 
     [Theory]
@@ -49,6 +50,25 @@ public sealed class LegacyIngestPlausibilityTests
         Assert.Equal("300", LegacyLoggerDataStore.ViolationOfPlausibleRange("RAIN_TIP", 1748m));
         Assert.Null(LegacyLoggerDataStore.ViolationOfPlausibleRange("RAIN_TIP", 0m));
         Assert.Null(LegacyLoggerDataStore.ViolationOfPlausibleRange("RAIN_TIP", 28m));
+    }
+
+    [Theory]
+    [InlineData("80")]
+    [InlineData("80.00")]
+    public void Tmak_gema_lengket_ditolak_walau_di_dalam_rentang(string nilai)
+    {
+        var value = decimal.Parse(nilai, System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Null(LegacyLoggerDataStore.ViolationOfPlausibleRange("TMAK_DISTANCE", value));
+        Assert.Equal("80.00", LegacyLoggerDataStore.StuckEchoOf("TMAK_DISTANCE", value));
+    }
+
+    [Fact]
+    public void Gema_lengket_hanya_berlaku_pada_jarak()
+    {
+        // 80 adalah angka sah untuk parameter lain (kelembapan 80 %, arah angin 80 derajat).
+        Assert.Null(LegacyLoggerDataStore.StuckEchoOf("HUMIDITY", 80m));
+        Assert.Null(LegacyLoggerDataStore.StuckEchoOf("WIND_DIRECTION", 80m));
+        Assert.Null(LegacyLoggerDataStore.StuckEchoOf("RAIN_TIP", 80m));
     }
 
     [Fact]

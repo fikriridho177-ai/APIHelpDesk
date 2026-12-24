@@ -64,6 +64,17 @@ public sealed class LegacyLoggerDataStore(
             ["RAIN_TIP"] = (0m, 300m),
         };
 
+    // Gema lengket: angka yang diulang persis tanpa variasi saat alat sebenarnya mengukur
+    // nilai lain di menit-menit sekitarnya. Ada di DALAM rentang fisik, jadi PlausibleRange
+    // tidak mungkin menangkapnya. AWLCR-ESP32-001 mengunci 80,00 cm dalam blok sampai 60
+    // menit (187 baris, 14-24 Des 2026) di antara jarak nyata 38,6-69,8 cm; Mega tidak
+    // pernah mengirim 80,00, sehingga aturan ini hanya mematikan gema palsu tersebut.
+    private static readonly IReadOnlyDictionary<string, decimal> StuckEchoValue =
+        new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["TMAK_DISTANCE"] = 80.00m,
+        };
+
     /// <summary>
     /// Mengembalikan batas yang dilanggar ("250" atau "-200") bila nilai berada di luar
     /// rentang fisik parameter, atau null bila wajar.
@@ -74,6 +85,16 @@ public sealed class LegacyLoggerDataStore(
         if (value < range.Min) return range.Min.ToString(CultureInfo.InvariantCulture);
         if (value > range.Max) return range.Max.ToString(CultureInfo.InvariantCulture);
         return null;
+    }
+
+    /// <summary>
+    /// Mengembalikan nilai yang merupakan gema lengket ("80") bila parameter itu punya
+    /// kunci perangkat yang sama persis, atau null bila angkanya pengukuran biasa.
+    /// </summary>
+    public static string? StuckEchoOf(string parameterCode, decimal value)
+    {
+        if (!StuckEchoValue.TryGetValue(parameterCode, out var stuck)) return null;
+        return value == stuck ? stuck.ToString(CultureInfo.InvariantCulture) : null;
     }
 
     public async Task<LegacyIngestOutcome?> SaveAsync(
@@ -180,13 +201,17 @@ public sealed class LegacyLoggerDataStore(
 
                 var pelanggaran = rawNumeric is null
                     ? null
-                    : ViolationOfPlausibleRange(parameterCode, rawNumeric.Value);
+                    : ViolationOfPlausibleRange(parameterCode, rawNumeric.Value)
+                      ?? StuckEchoOf(parameterCode, rawNumeric.Value);
 
                 if (pelanggaran is not null)
                 {
+                    var alasan = StuckEchoOf(parameterCode, rawNumeric!.Value) is not null
+                        ? "adalah gema lengket perangkat"
+                        : $"melewati batas {pelanggaran}";
                     logger.LogWarning(
-                        "Ingest legacy {LoggerCode}: {ParameterCode} {Value} melewati batas {Batas}, disimpan tanpa nilai.",
-                        loggerCode, parameterCode, rawNumeric!.Value, pelanggaran);
+                        "Ingest legacy {LoggerCode}: {ParameterCode} {Value} {Alasan}, disimpan tanpa nilai.",
+                        loggerCode, parameterCode, rawNumeric.Value, alasan);
 
                     rawText = Truncate($"OUT_OF_RANGE:{rawNumeric.Value.ToString(CultureInfo.InvariantCulture)}", 250);
                     rawNumeric = null;
