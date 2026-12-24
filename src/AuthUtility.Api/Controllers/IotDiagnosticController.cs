@@ -121,9 +121,11 @@ public class IotDiagnosticController(
 
     // GET api/iot/diagnostic/data-ingestion
     // Cek apakah data benar-benar masuk ke tabel raw PostgreSQL (7 hari terakhir).
-    // Dulu dibatasi 5 kode parameter sehingga stasiun LPA/AWQ tidak terlihat sama
-    // sekali walaupun logger-nya online, dan angka "data mentah 7 hari" di halaman
-    // Integrasi tampak bertentangan dengan status kirim.
+    // Dibatasi 5 kode parameter sehingga stasiun LPA/AWQ tidak terlihat sama sekali
+    // walau logger-nya online, lalu diperinci per logger-parameter sampai 71 baris
+    // yang sulit dibaca. Sekarang dihitung per hari dari payload (satu baris = satu
+    // header TrnLoggerRawHdr), sehingga tabelnya 7-8 baris dan langsung terlihat
+    // hari mana yang penerimaannya turun.
     [HttpGet("data-ingestion")]
     public async Task<IActionResult> GetDataIngestionStats()
     {
@@ -134,50 +136,78 @@ public class IotDiagnosticController(
             var connection = db.Database.GetDbConnection();
             if (connection.State != ConnectionState.Open) await connection.OpenAsync();
 
-            await using var command = connection.CreateCommand();
-            command.CommandTimeout = 30;
-            command.CommandText = @"
-                SELECT
-                    L.""LoggerCode"",
-                    P.""ParameterCode"",
-                    COUNT(*) AS ""JumlahRaw"",
-                    MIN(H.""TanggalSensor"") AS ""Pertama"",
-                    MAX(H.""TanggalSensor"") AS ""Terakhir""
-                FROM ""TrnLoggerRawHdr"" H
-                INNER JOIN ""TrnLoggerRawDtl"" D ON D.""RawID"" = H.""RawID""
-                INNER JOIN ""MstSensorParameter"" P ON P.""SensorParameterID"" = D.""SensorParameterID""
-                INNER JOIN ""MstSensor"" S ON S.""SensorID"" = P.""SensorID""
-                INNER JOIN ""MstLogger"" L ON L.""LoggerID"" = S.""LoggerID""
-                WHERE H.""TanggalSensor"" >= now() - INTERVAL '7 days'
-                GROUP BY L.""LoggerCode"", P.""ParameterCode""
-                ORDER BY L.""LoggerCode"", P.""ParameterCode"";
-            ";
-
-            var stats = new List<object>();
-            int totalRecords = 0;
-            await using var reader = await command.ExecuteReaderAsync();
-            while (await reader.ReadAsync())
+            var hari = new List<object>();
+            await using (var command = connection.CreateCommand())
             {
-                var count = reader.GetInt32(2);
-                totalRecords += count;
-                stats.Add(new
+                command.CommandTimeout = 30;
+                command.CommandText = @"
+                    SELECT
+                        to_char(date_trunc('day', H.""TanggalSensor"" AT TIME ZONE 'Asia/Jakarta')::date, 'YYYY-MM-DD') AS ""Tanggal"",
+                        COUNT(DISTINCT H.""RawID"") AS ""JumlahPaket"",
+                        COUNT(D.""RawDtlID"") AS ""JumlahBaris"",
+                        COUNT(DISTINCT H.""LoggerID"") AS ""LoggerAktif"",
+                        MAX(H.""ReceivedAt"") AS ""TerakhirDiterima""
+                    FROM ""TrnLoggerRawHdr"" H
+                    LEFT JOIN ""TrnLoggerRawDtl"" D ON D.""RawID"" = H.""RawID""
+                    WHERE H.""TanggalSensor"" >= now() - INTERVAL '7 days'
+                    GROUP BY 1
+                    ORDER BY 1 DESC;
+                ";
+
+                await using var reader = await command.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
                 {
-                    loggerCode = reader.GetString(0),
-                    parameterCode = reader.GetString(1),
-                    jumlahRaw = count,
-                    pertama = reader.IsDBNull(3) ? (DateTime?)null : reader.GetDateTime(3),
-                    terakhir = reader.IsDBNull(4) ? (DateTime?)null : reader.GetDateTime(4),
-                });
+                    hari.Add(new
+                    {
+                        tanggal = reader.GetString(0),
+                        jumlahPaket = Convert.ToInt32(reader.GetValue(1)),
+                        jumlahBaris = Convert.ToInt32(reader.GetValue(2)),
+                        loggerAktif = Convert.ToInt32(reader.GetValue(3)),
+                        terakhirDiterima = reader.IsDBNull(4) ? (DateTime?)null : reader.GetDateTime(4),
+                    });
+                }
+            }
+
+            int loggerCount = 0;
+            int parameterCount = 0;
+            int totalPaket = 0;
+            int totalBaris = 0;
+            await using (var command = connection.CreateCommand())
+            {
+                command.CommandTimeout = 30;
+                command.CommandText = @"
+                    SELECT
+                        COUNT(DISTINCT H.""LoggerID""),
+                        COUNT(DISTINCT P.""ParameterCode""),
+                        COUNT(DISTINCT H.""RawID""),
+                        COUNT(D.""RawDtlID"")
+                    FROM ""TrnLoggerRawHdr"" H
+                    LEFT JOIN ""TrnLoggerRawDtl"" D ON D.""RawID"" = H.""RawID""
+                    LEFT JOIN ""MstSensorParameter"" P ON P.""SensorParameterID"" = D.""SensorParameterID""
+                    WHERE H.""TanggalSensor"" >= now() - INTERVAL '7 days';
+                ";
+
+                await using var reader = await command.ExecuteReaderAsync();
+                if (await reader.ReadAsync())
+                {
+                    loggerCount = Convert.ToInt32(reader.GetValue(0));
+                    parameterCount = Convert.ToInt32(reader.GetValue(1));
+                    totalPaket = Convert.ToInt32(reader.GetValue(2));
+                    totalBaris = Convert.ToInt32(reader.GetValue(3));
+                }
             }
 
             return Ok(new
             {
                 period = "7 hari terakhir",
-                totalRecords,
-                stats,
-                message = stats.Count == 0
+                totalPaket,
+                totalRecords = totalBaris,
+                loggerCount,
+                parameterCount,
+                stats = hari,
+                message = hari.Count == 0
                     ? "Belum ada data mentah yang tercatat dalam 7 hari terakhir."
-                    : $"Ada {stats.Count} kombinasi logger dan parameter dengan data mentah."
+                    : $"{hari.Count} hari penerimaan · {totalPaket} paket masuk · {totalBaris} baris bacaan dari {loggerCount} logger."
             });
         }
         catch (Exception ex)
