@@ -206,8 +206,8 @@ public class IotDiagnosticController(
                 parameterCount,
                 stats = hari,
                 message = hari.Count == 0
-                    ? "Belum ada data mentah yang tercatat dalam 7 hari terakhir."
-                    : $"{hari.Count} hari penerimaan · {totalPaket} paket masuk · {totalBaris} baris bacaan dari {loggerCount} logger."
+                    ? "Belum ada paket data yang masuk dalam 7 hari terakhir."
+                    : $"{hari.Count} hari penerimaan · {totalPaket.ToString("#,##0", CultureInfo.GetCultureInfo("id-ID"))} paket masuk · {totalBaris.ToString("#,##0", CultureInfo.GetCultureInfo("id-ID"))} baris bacaan dari {loggerCount} logger."
             });
         }
         catch (Exception ex)
