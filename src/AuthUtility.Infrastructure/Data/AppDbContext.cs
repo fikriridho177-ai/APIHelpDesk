@@ -1345,19 +1345,19 @@ public class AppDbContext : DbContext
             entity.ToTable("MstWadPatokSubsiden");
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => x.KodePatok).IsUnique();
-            entity.Property(x => x.Id).HasColumnName("id");
-            entity.Property(x => x.KodePatok).HasColumnName("kode_patok").HasMaxLength(60);
-            entity.Property(x => x.Wilayah).HasColumnName("wilayah").HasMaxLength(60);
-            entity.Property(x => x.Blok).HasColumnName("blok").HasMaxLength(60);
-            entity.Property(x => x.LintangRaw).HasColumnName("lintang_raw").HasMaxLength(60);
-            entity.Property(x => x.Lintang).HasColumnName("lintang").HasColumnType("numeric(12,8)");
-            entity.Property(x => x.BujurRaw).HasColumnName("bujur_raw").HasMaxLength(60);
-            entity.Property(x => x.Bujur).HasColumnName("bujur").HasColumnType("numeric(12,8)");
-            entity.Property(x => x.TahunTanam).HasColumnName("tahun_tanam");
-            entity.Property(x => x.KedalamanGambut).HasColumnName("kedalaman_gambut").HasMaxLength(60);
-            entity.Property(x => x.Aktif).HasColumnName("aktif");
-            entity.Property(x => x.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
-            entity.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz");
+            entity.Property(x => x.Id).HasColumnName("Id").ValueGeneratedOnAdd();
+            entity.Property(x => x.KodePatok).HasColumnName("KodePatok").HasMaxLength(60);
+            entity.Property(x => x.Wilayah).HasColumnName("Wilayah").HasMaxLength(60);
+            entity.Property(x => x.Blok).HasColumnName("Blok").HasMaxLength(60);
+            entity.Property(x => x.LintangRaw).HasColumnName("LintangRaw").HasMaxLength(60);
+            entity.Property(x => x.Lintang).HasColumnName("Lintang").HasColumnType("numeric(12,6)");
+            entity.Property(x => x.BujurRaw).HasColumnName("BujurRaw").HasMaxLength(60);
+            entity.Property(x => x.Bujur).HasColumnName("Bujur").HasColumnType("numeric(12,6)");
+            entity.Property(x => x.TahunTanam).HasColumnName("TahunTanam");
+            entity.Property(x => x.KedalamanGambut).HasColumnName("KedalamanGambut").HasMaxLength(60);
+            entity.Property(x => x.Aktif).HasColumnName("Aktif");
+            entity.Property(x => x.CreatedAt).HasColumnName("CreatedAt").HasColumnType("timestamptz");
+            entity.Property(x => x.UpdatedAt).HasColumnName("UpdatedAt").HasColumnType("timestamptz");
         });
 
         modelBuilder.Entity<WadSiponInspection>(entity =>

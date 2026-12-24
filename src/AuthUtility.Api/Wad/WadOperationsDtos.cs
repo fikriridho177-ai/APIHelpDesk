@@ -49,7 +49,13 @@ public sealed record WadAirListDto(
 
 public sealed record WadSubsidenPeriodDto(string Key, string Label);
 
-public sealed record WadSubsidenValueDto(string Periode, decimal NilaiCm, decimal? DeltaCm, long? FotoId);
+public sealed record WadSubsidenValueDto(
+    string Periode,
+    decimal NilaiCm,
+    decimal? DeltaCm,
+    long? FotoId,
+    long? Id = null,
+    string? PeriodeLabel = null);
 
 public sealed record WadSubsidenStakeDto(
     string KodePatok,
@@ -62,7 +68,9 @@ public sealed record WadSubsidenStakeDto(
     int? TahunTanam,
     string? KedalamanGambut,
     decimal? LatestCm,
-    IReadOnlyList<WadSubsidenValueDto> Values);
+    IReadOnlyList<WadSubsidenValueDto> Values,
+    long? Id = null,
+    bool? Aktif = null);
 
 public sealed record WadSubsidenAverageDto(string Periode, string Label, decimal? NilaiCm);
 
@@ -71,6 +79,37 @@ public sealed record WadSubsidenResponse(
     IReadOnlyList<WadSubsidenStakeDto> Stakes,
     IReadOnlyList<WadSubsidenAverageDto> Averages,
     string Source);
+
+public sealed record WadSubsidenStakeMasterDto(
+    long Id,
+    string KodePatok,
+    string Wilayah,
+    string Blok,
+    string? LintangRaw,
+    decimal? Lintang,
+    string? BujurRaw,
+    decimal? Bujur,
+    int? TahunTanam,
+    string? KedalamanGambut,
+    bool Aktif,
+    int JumlahPengamatan);
+
+public sealed record WadSubsidenStakeInput(
+    string? KodePatok,
+    string? Wilayah,
+    string? Blok,
+    string? LintangRaw,
+    decimal? Lintang,
+    string? BujurRaw,
+    decimal? Bujur,
+    int? TahunTanam,
+    string? KedalamanGambut,
+    bool? Aktif);
+
+public sealed record WadSubsidenObservationInput(
+    string? KodePatok,
+    string? Periode,
+    decimal? NilaiCm);
 
 /* =========================================================
    BANGUNAN AIR / OVERFLOW — Tahap 3

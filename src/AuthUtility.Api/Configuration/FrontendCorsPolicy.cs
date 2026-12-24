@@ -33,6 +33,7 @@ public static class FrontendCorsPolicy
         policy.WithOrigins(Build(configuredOrigins))
             .AllowAnyHeader()
             .AllowAnyMethod()
+            .WithExposedHeaders("X-Wad-Peringatan")
             .AllowCredentials();
     }
 

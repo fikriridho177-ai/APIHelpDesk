@@ -41,6 +41,10 @@ public static class WadOverflowBlangkoService
             .GroupBy(row => KunciWilayah(row.Wilayah))
             .Where(group => group.Key.Length > 0)
             .ToDictionary(group => group.Key, PotongPerBangunan, StringComparer.Ordinal);
+        var namaWilayah = lembar.Rows
+            .Where(row => KunciWilayah(row.Wilayah).Length > 0)
+            .GroupBy(row => KunciWilayah(row.Wilayah), StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => Teks(group.First().Wilayah), StringComparer.Ordinal);
 
         var terpakai = new List<string>();
         var kop = BulanLembar(lembar);
@@ -79,13 +83,22 @@ public static class WadOverflowBlangkoService
         {
             var diminta = string.IsNullOrWhiteSpace(lembar.Wilayah)
                 ? "wilayah yang ada datanya"
-                : $"wilayah {lembar.Wilayah}";
+                : lembar.Wilayah.Trim().StartsWith("wilayah", StringComparison.OrdinalIgnoreCase)
+                    ? lembar.Wilayah.Trim()
+                    : $"wilayah {lembar.Wilayah.Trim()}";
             throw new WadBlangkoException(
                 $"Template blangko belum punya lembar untuk {diminta}. Nama lembar harus sama dengan wilayah bangunan air.");
         }
 
-        foreach (var wilayah in groups.Keys.Where(kunci => !terpakai.Contains(kunci, StringComparer.Ordinal)))
-            peringatan?.Add($"Wilayah {wilayah} belum punya lembar di template, catatannya tidak ikut tercetak.");
+        foreach (var wilayah in groups.Keys
+                     .Where(kunci => !terpakai.Contains(kunci, StringComparer.Ordinal))
+                     .Select(kunci => namaWilayah.GetValueOrDefault(kunci) ?? kunci))
+        {
+            var nama = wilayah.Trim().StartsWith("Wilayah", StringComparison.OrdinalIgnoreCase)
+                ? wilayah.Trim()
+                : $"Wilayah {wilayah.Trim()}";
+            peringatan?.Add($"{nama} belum punya lembar di template, catatannya tidak ikut tercetak.");
+        }
 
         doc.Save();
         return stream.ToArray();
@@ -244,7 +257,7 @@ public static class WadOverflowBlangkoService
             SetText(worksheet, $"H{baris}", item == null ? "" : LabelHari(item.Tanggal));
             IsiTanda(worksheet, $"I{baris}", item != null && Sama(item.StatusOperasi, "BUKA"));
             IsiTanda(worksheet, $"J{baris}", item != null && Sama(item.StatusOperasi, "TUTUP"));
-            if (index == 0) SetText(worksheet, $"K{baris}", $"{buka}/{tutup}");
+            if (index == 0 && buka + tutup > 0) SetText(worksheet, $"K{baris}", $"{buka}/{tutup}");
             else KosongkanSel(worksheet, $"K{baris}");
             SetNumber(worksheet, $"L{baris}", item?.MukaAirCm);
             SetNumber(worksheet, $"M{baris}", item?.TinggiLuapanCm);
@@ -288,7 +301,7 @@ public static class WadOverflowBlangkoService
         for (var index = 0; index < BarisPerBangunan; index += 1)
         {
             var baris = start + (uint)index;
-            foreach (var kolom in new[] { "H", "I", "J", "K", "L", "M", "N" })
+            foreach (var kolom in new[] { "G", "H", "I", "J", "K", "L", "M", "N" })
                 KosongkanSel(worksheet, $"{kolom}{baris}");
         }
     }
