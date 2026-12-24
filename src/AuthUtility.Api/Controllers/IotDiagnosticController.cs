@@ -133,10 +133,12 @@ public class IotDiagnosticController(
 
         try
         {
+            var now = DateTimeOffset.UtcNow;
             var connection = db.Database.GetDbConnection();
             if (connection.State != ConnectionState.Open) await connection.OpenAsync();
 
             var hari = new List<object>();
+            var dayKeys = new List<string>();
             await using (var command = connection.CreateCommand())
             {
                 command.CommandTimeout = 30;
@@ -157,9 +159,11 @@ public class IotDiagnosticController(
                 await using var reader = await command.ExecuteReaderAsync();
                 while (await reader.ReadAsync())
                 {
+                    var tanggalHari = reader.GetString(0);
+                    dayKeys.Add(tanggalHari);
                     hari.Add(new
                     {
-                        tanggal = reader.GetString(0),
+                        tanggal = tanggalHari,
                         jumlahPaket = Convert.ToInt32(reader.GetValue(1)),
                         jumlahBaris = Convert.ToInt32(reader.GetValue(2)),
                         loggerAktif = Convert.ToInt32(reader.GetValue(3)),
@@ -170,6 +174,7 @@ public class IotDiagnosticController(
 
             // Rincian per logger × per hari. Satu baris = satu logger, kolomnya hari, jadi
             // langsung terlihat logger mana yang berhenti mengirim pada hari tertentu.
+            // IntervalMenit ikut dibaca karena target kiriman harian berasal dari sana.
             var byLogger = new List<IngestionLoggerProbe>();
             await using (var command = connection.CreateCommand())
             {
@@ -180,6 +185,7 @@ public class IotDiagnosticController(
                         L.""LoggerCode"",
                         L.""NamaLogger"",
                         L.""SourceType"",
+                        L.""IntervalMenit"",
                         to_char(date_trunc('day', H.""TanggalSensor"" AT TIME ZONE 'Asia/Jakarta')::date, 'YYYY-MM-DD') AS ""Tanggal"",
                         COUNT(DISTINCT H.""RawID"") AS ""JumlahPaket"",
                         COUNT(D.""RawDtlID"") AS ""JumlahBaris"",
@@ -188,8 +194,8 @@ public class IotDiagnosticController(
                     LEFT JOIN ""TrnLoggerRawDtl"" D ON D.""RawID"" = H.""RawID""
                     LEFT JOIN ""MstLogger"" L ON L.""LoggerID"" = H.""LoggerID""
                     WHERE H.""TanggalSensor"" >= now() - INTERVAL '7 days'
-                    GROUP BY H.""LoggerID"", L.""LoggerCode"", L.""NamaLogger"", L.""SourceType"", 5
-                    ORDER BY L.""LoggerCode"", 5 DESC;
+                    GROUP BY H.""LoggerID"", L.""LoggerCode"", L.""NamaLogger"", L.""SourceType"", L.""IntervalMenit"", 6
+                    ORDER BY L.""LoggerCode"", 6 DESC;
                 ";
 
                 await using var reader = await command.ExecuteReaderAsync();
@@ -200,10 +206,11 @@ public class IotDiagnosticController(
                         LoggerCode: reader.IsDBNull(1) ? null : reader.GetString(1),
                         NamaLogger: reader.IsDBNull(2) ? null : reader.GetString(2),
                         SourceType: reader.IsDBNull(3) ? null : reader.GetString(3),
-                        Tanggal: reader.GetString(4),
-                        JumlahPaket: Convert.ToInt32(reader.GetValue(5)),
-                        JumlahBaris: Convert.ToInt32(reader.GetValue(6)),
-                        TerakhirDiterima: reader.IsDBNull(7) ? null : reader.GetDateTime(7)));
+                        IntervalMenit: reader.IsDBNull(4) ? null : reader.GetInt32(4),
+                        Tanggal: reader.GetString(5),
+                        JumlahPaket: Convert.ToInt32(reader.GetValue(6)),
+                        JumlahBaris: Convert.ToInt32(reader.GetValue(7)),
+                        TerakhirDiterima: reader.IsDBNull(8) ? null : reader.GetDateTime(8)));
                 }
             }
 
@@ -238,21 +245,35 @@ public class IotDiagnosticController(
 
             // Dirangkum per logger; hari tanpa bacaan tidak dikirim supaya frontend mengisi sel-nya
             // dengan "—" dan celah itu tetap terlihat sebagai kekosongan, bukan sebagai nol.
+            var windowStart = now.AddDays(-7);
             var loggers = byLogger
-                .GroupBy(r => new { r.LoggerId, r.LoggerCode, r.NamaLogger, r.SourceType })
+                .GroupBy(r => new { r.LoggerId, r.LoggerCode, r.NamaLogger, r.SourceType, r.IntervalMenit })
                 .Select(g => new
                 {
                     loggerId = g.Key.LoggerId,
                     loggerCode = g.Key.LoggerCode,
                     namaLogger = g.Key.NamaLogger,
                     sourceType = g.Key.SourceType,
+                    intervalMenit = g.Key.IntervalMenit,
+                    targetHarian = g.Key.IntervalMenit is > 0 ? 1440 / g.Key.IntervalMenit.Value : (int?)null,
                     totalPaket = g.Sum(r => r.JumlahPaket),
                     totalBaris = g.Sum(r => r.JumlahBaris),
                     hariKirim = g.Select(r => r.Tanggal).Distinct().Count(),
                     terakhirDiterima = g.Max(r => r.TerakhirDiterima),
-                    hari = g
-                        .OrderByDescending(r => r.Tanggal)
-                        .Select(r => new { tanggal = r.Tanggal, jumlahPaket = r.JumlahPaket, jumlahBaris = r.JumlahBaris })
+                    // Semua kolom hari dikirim, termasuk yang kosong, supaya "tidak mengirim sama
+                    // sekali" terlihat sebagai sel merah, bukan sebagai kolom yang hilang.
+                    hari = dayKeys
+                        .Select(tanggal =>
+                        {
+                            var row = g.FirstOrDefault(r => r.Tanggal == tanggal);
+                            return new
+                            {
+                                tanggal,
+                                jumlahPaket = row?.JumlahPaket ?? 0,
+                                jumlahBaris = row?.JumlahBaris ?? 0,
+                                targetPaket = DailyTarget(tanggal, g.Key.IntervalMenit, windowStart, now),
+                            };
+                        })
                         .ToList(),
                 })
                 .OrderBy(x => x.loggerCode ?? x.namaLogger ?? string.Empty, StringComparer.OrdinalIgnoreCase)
@@ -430,11 +451,31 @@ public class IotDiagnosticController(
         }
     }
 
+    // Target = jumlah slot kirim yang seharusnya sudah jatuh tempo pada hari itu. Hari pertama
+    // dan terakhir jendela 7 hari hanya dihitung sebagian, jadi angkanya diproporsikan; tanpa ini
+    // hari berjalan selalu tampak "kurang" dan tidak ada yang percaya warna merahnya.
+    private static int? DailyTarget(string tanggal, int? intervalMenit, DateTimeOffset windowStart, DateTimeOffset now)
+    {
+        if (intervalMenit is not > 0) return null;
+        if (!DateOnly.TryParseExact(tanggal, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day))
+        {
+            return null;
+        }
+
+        var dayStart = new DateTimeOffset(day.Year, day.Month, day.Day, 0, 0, 0, TimeSpan.FromHours(7));
+        var dayEnd = dayStart.AddDays(1);
+        var start = dayStart > windowStart ? dayStart : windowStart;
+        var end = dayEnd < now ? dayEnd : now;
+        var minutes = (end - start).TotalMinutes;
+        return minutes <= 0 ? 0 : (int)Math.Floor(minutes / intervalMenit.Value);
+    }
+
     private sealed record IngestionLoggerProbe(
         int LoggerId,
         string? LoggerCode,
         string? NamaLogger,
         string? SourceType,
+        int? IntervalMenit,
         string Tanggal,
         int JumlahPaket,
         int JumlahBaris,
