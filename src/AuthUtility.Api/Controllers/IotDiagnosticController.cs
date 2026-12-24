@@ -123,9 +123,9 @@ public class IotDiagnosticController(
     // Cek apakah data benar-benar masuk ke tabel raw PostgreSQL (7 hari terakhir).
     // Dibatasi 5 kode parameter sehingga stasiun LPA/AWQ tidak terlihat sama sekali
     // walau logger-nya online, lalu diperinci per logger-parameter sampai 71 baris
-    // yang sulit dibaca. Sekarang dihitung per hari dari payload (satu baris = satu
-    // header TrnLoggerRawHdr), sehingga tabelnya 7-8 baris dan langsung terlihat
-    // hari mana yang penerimaannya turun.
+    // yang sulit dibaca. Sekarang dihitung dari payload (satu baris = satu header
+    // TrnLoggerRawHdr): "stats" per hari untuk garis besar, "byLogger" per logger dengan
+    // kolom per hari sehingga terlihat logger mana yang berhenti mengirim di hari tertentu.
     [HttpGet("data-ingestion")]
     public async Task<IActionResult> GetDataIngestionStats()
     {
@@ -168,6 +168,45 @@ public class IotDiagnosticController(
                 }
             }
 
+            // Rincian per logger × per hari. Satu baris = satu logger, kolomnya hari, jadi
+            // langsung terlihat logger mana yang berhenti mengirim pada hari tertentu.
+            var byLogger = new List<IngestionLoggerProbe>();
+            await using (var command = connection.CreateCommand())
+            {
+                command.CommandTimeout = 30;
+                command.CommandText = @"
+                    SELECT
+                        H.""LoggerID"",
+                        L.""LoggerCode"",
+                        L.""NamaLogger"",
+                        L.""SourceType"",
+                        to_char(date_trunc('day', H.""TanggalSensor"" AT TIME ZONE 'Asia/Jakarta')::date, 'YYYY-MM-DD') AS ""Tanggal"",
+                        COUNT(DISTINCT H.""RawID"") AS ""JumlahPaket"",
+                        COUNT(D.""RawDtlID"") AS ""JumlahBaris"",
+                        date_trunc('second', MAX(H.""ReceivedAt"")) AS ""TerakhirDiterima""
+                    FROM ""TrnLoggerRawHdr"" H
+                    LEFT JOIN ""TrnLoggerRawDtl"" D ON D.""RawID"" = H.""RawID""
+                    LEFT JOIN ""MstLogger"" L ON L.""LoggerID"" = H.""LoggerID""
+                    WHERE H.""TanggalSensor"" >= now() - INTERVAL '7 days'
+                    GROUP BY H.""LoggerID"", L.""LoggerCode"", L.""NamaLogger"", L.""SourceType"", 5
+                    ORDER BY L.""LoggerCode"", 5 DESC;
+                ";
+
+                await using var reader = await command.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                {
+                    byLogger.Add(new IngestionLoggerProbe(
+                        LoggerId: reader.GetInt32(0),
+                        LoggerCode: reader.IsDBNull(1) ? null : reader.GetString(1),
+                        NamaLogger: reader.IsDBNull(2) ? null : reader.GetString(2),
+                        SourceType: reader.IsDBNull(3) ? null : reader.GetString(3),
+                        Tanggal: reader.GetString(4),
+                        JumlahPaket: Convert.ToInt32(reader.GetValue(5)),
+                        JumlahBaris: Convert.ToInt32(reader.GetValue(6)),
+                        TerakhirDiterima: reader.IsDBNull(7) ? null : reader.GetDateTime(7)));
+                }
+            }
+
             int loggerCount = 0;
             int parameterCount = 0;
             int totalPaket = 0;
@@ -197,6 +236,28 @@ public class IotDiagnosticController(
                 }
             }
 
+            // Dirangkum per logger; hari tanpa bacaan tidak dikirim supaya frontend mengisi sel-nya
+            // dengan "—" dan celah itu tetap terlihat sebagai kekosongan, bukan sebagai nol.
+            var loggers = byLogger
+                .GroupBy(r => new { r.LoggerId, r.LoggerCode, r.NamaLogger, r.SourceType })
+                .Select(g => new
+                {
+                    loggerId = g.Key.LoggerId,
+                    loggerCode = g.Key.LoggerCode,
+                    namaLogger = g.Key.NamaLogger,
+                    sourceType = g.Key.SourceType,
+                    totalPaket = g.Sum(r => r.JumlahPaket),
+                    totalBaris = g.Sum(r => r.JumlahBaris),
+                    hariKirim = g.Select(r => r.Tanggal).Distinct().Count(),
+                    terakhirDiterima = g.Max(r => r.TerakhirDiterima),
+                    hari = g
+                        .OrderByDescending(r => r.Tanggal)
+                        .Select(r => new { tanggal = r.Tanggal, jumlahPaket = r.JumlahPaket, jumlahBaris = r.JumlahBaris })
+                        .ToList(),
+                })
+                .OrderBy(x => x.loggerCode ?? x.namaLogger ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
             return Ok(new
             {
                 period = "7 hari terakhir",
@@ -205,6 +266,7 @@ public class IotDiagnosticController(
                 loggerCount,
                 parameterCount,
                 stats = hari,
+                byLogger = loggers,
                 message = hari.Count == 0
                     ? "Belum ada paket data yang masuk dalam 7 hari terakhir."
                     : $"{hari.Count} hari penerimaan · {totalPaket.ToString("#,##0", CultureInfo.GetCultureInfo("id-ID"))} paket masuk · {totalBaris.ToString("#,##0", CultureInfo.GetCultureInfo("id-ID"))} baris bacaan dari {loggerCount} logger."
@@ -367,6 +429,16 @@ public class IotDiagnosticController(
             return StatusCode(503, new { message = "Gagal membaca statistik dari basis data." });
         }
     }
+
+    private sealed record IngestionLoggerProbe(
+        int LoggerId,
+        string? LoggerCode,
+        string? NamaLogger,
+        string? SourceType,
+        string Tanggal,
+        int JumlahPaket,
+        int JumlahBaris,
+        DateTime? TerakhirDiterima);
 
     private sealed record ParameterProbe(
         int LoggerId,
