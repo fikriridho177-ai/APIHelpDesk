@@ -1,0 +1,15 @@
+Id,Code,Name,Description,IsSuperAdmin,AllCompanies,AllDepartments,Active,CreatedBy,CreatedAt,UpdatedBy,UpdatedAt,AllItemSubCategories
+1,ADMIN,Administrator,Admin,f,t,t,t,,2026-09-30 02:45:44.784463-04,Diani,2026-10-06 21:01:13.600177-04,f
+2,SuperAdmin,Super Admin,,t,t,t,t,,2026-09-30 04:20:45.68609-04,Diani1,2026-10-02 00:34:06.050672-04,t
+3,ITD,IT,TEST,f,f,f,t,Diani1,2026-10-02 03:11:45.831768-04,Diani,2026-10-12 02:12:55.88666-04,f
+5,MANAGER__GIS,Manager GIS,"",f,f,f,t,Diani,2026-10-15 03:15:07.037841-04,DianiMD,2026-11-16 02:42:06.476496-05,f
+6,ADMIN_GIS,Admin GIS,"",f,f,f,t,Diani,2026-10-15 03:18:07.300946-04,Diani,2026-10-20 04:27:11.355843-04,f
+7,MANAGER_WAD,Senior Ast. Manager WAD,"Akses penuh seluruh modul WAD, termasuk persetujuan pengamatan lapangan.",f,f,f,t,system,2026-11-17 04:14:45.059372-05,Fikri,2026-11-17 04:29:14.665734-05,f
+8,ADMIN_WAD,Admin WAD,Input dan verifikasi pengamatan harian/mingguan; monitoring tanpa pengaturan perangkat.,f,f,f,t,system,2026-11-17 04:14:45.059372-05,,,f
+9,STAFF_WAD,Assisten WAD,Petugas lapangan (field): baca monitoring/peta/kalender dan input pengamatan lapangan.,f,f,f,t,system,2026-11-17 04:14:45.059372-05,Fikri,2026-11-17 04:29:24.216376-05,f
+10,IOT_ENGINEER,IoT Engineer,"Mengelola perangkat IoT, sensor, pin, dan firmware/OTA.",f,f,f,t,system,2026-11-17 04:14:45.059372-05,,,f
+11,RNA_AKSES_PENUH,RNA - Akses Penuh,Akses menu operasional divisi RNA,f,f,f,t,seed-akses-divisi,2026-11-30 21:31:00.154297-05,DianiMD,2026-12-11 20:25:16.647033-05,f
+12,QC_AKSES_PENUH,QC - Akses Penuh,Akses menu operasional divisi QC,f,f,f,t,seed-akses-divisi,2026-11-30 21:31:00.154297-05,,,f
+13,GIS_AKSES_PENUH,GIS - Akses Penuh,Akses menu operasional divisi GIS,f,f,f,t,seed-akses-divisi,2026-11-30 21:31:00.154297-05,,,f
+14,WAD_AKSES_PENUH,WAD - Akses Penuh,Akses menu operasional divisi WAD,f,f,f,t,seed-akses-divisi,2026-11-30 21:31:00.154297-05,DianiMD,2026-12-23 23:15:46.576099-05,f
+15,NAT_AKSES_PENUH,NAT - Akses Penuh,Akses menu operasional divisi NAT,f,f,f,t,seed-akses-divisi,2026-11-30 21:31:00.154297-05,,,f
